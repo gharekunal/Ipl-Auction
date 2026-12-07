@@ -1,0 +1,6 @@
+{
+  "name": "IPL Auction Arena - Real-Time Multiplayer Bidding",
+  "description": "Multiplayer IPL Mega Auction with real-time bidding with friends, player stats & form ratings, AI squad advisor, and Best XI tactical analyzer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
