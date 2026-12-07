@@ -15,7 +15,8 @@ import { RoomSettingsPanel } from './components/RoomSettingsPanel';
 import { LandingWizard } from './components/LandingWizard';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { useAuctionSocket } from './hooks/useAuctionSocket';
-import { Gavel, ArrowLeftRight, Check, X, Settings } from 'lucide-react';
+import { getCustomServerUrl, setCustomServerUrl } from './utils/serverConfig';
+import { Gavel, ArrowLeftRight, Check, X, Settings, WifiOff, RefreshCw } from 'lucide-react';
 
 function getRoomIdFromUrl(): string | null {
   if (typeof window !== 'undefined') {
@@ -119,12 +120,15 @@ export default function App() {
   const [inspectedTeamId, setInspectedTeamId] = useState<string | null>(null);
   const [isRoomModalOpen, setIsRoomModalOpen] = useState<boolean>(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState<boolean>(false);
+  const [serverUrlInput, setServerUrlInput] = useState<string>(() => getCustomServerUrl());
   const prevStatusRef = useRef<string>('lobby');
 
   const {
     roomState,
     isConnected,
     connectionError,
+    serverUnavailable,
+    retryConnection,
     lastNotification,
     chatMessages,
     placeBid,
@@ -398,19 +402,85 @@ export default function App() {
 
       {/* Main Content */}
       {!roomState ? (
-        <main className="flex-1 flex flex-col items-center justify-center p-6 space-y-3">
-          <div className="w-10 h-10 rounded-full border-2 border-amber-400/30 border-t-amber-400 animate-spin" />
-          <p className="text-sm font-semibold text-white">Connecting to Room {roomId}...</p>
-          <p className="text-xs text-neutral-500">
-            {connectionError || 'Loading live auction room'}
-          </p>
-          <button
-            type="button"
-            onClick={handleClearInviteToHome}
-            className="mt-2 px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-xs text-neutral-300 font-semibold transition-colors"
-          >
-            Back to Home
-          </button>
+        <main className="flex-1 flex flex-col items-center justify-center p-6">
+          {serverUnavailable ? (
+            <div className="w-full max-w-md bg-[#131316] border border-neutral-800 rounded-2xl p-5 space-y-4 shadow-2xl text-center">
+              <div className="w-11 h-11 rounded-full bg-red-500/15 border border-red-500/30 text-red-400 flex items-center justify-center mx-auto">
+                <WifiOff className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-base font-extrabold text-white">
+                  Live Auction Server Not Reachable
+                </h2>
+                <p className="text-xs text-neutral-400 leading-relaxed">
+                  <strong className="text-neutral-200">{window.location.host}</strong> is serving the
+                  static website without the live multiplayer WebSocket server. Deploy on Cloud Run
+                  / Render, or connect a live server URL below.
+                </p>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setCustomServerUrl(serverUrlInput);
+                  retryConnection();
+                }}
+                className="space-y-2 text-left"
+              >
+                <label className="text-[11px] font-bold text-neutral-300 block">
+                  Live Server URL (optional)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={serverUrlInput}
+                    onChange={(e) => setServerUrlInput(e.target.value)}
+                    placeholder="https://your-live-server.run.app"
+                    className="flex-1 bg-[#1b1b1f] border border-neutral-800 rounded-xl px-3 py-2 text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-[#FACC15]"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3.5 py-2 rounded-xl bg-[#FACC15] hover:bg-yellow-300 text-black text-xs font-extrabold transition-colors shrink-0"
+                  >
+                    Connect
+                  </button>
+                </div>
+              </form>
+
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={retryConnection}
+                  className="px-3.5 py-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs text-white font-bold flex items-center gap-1.5 transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearInviteToHome}
+                  className="px-3.5 py-2 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-xs text-neutral-300 font-semibold transition-colors"
+                >
+                  Back to Home
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center space-y-3">
+              <div className="w-10 h-10 rounded-full border-2 border-amber-400/30 border-t-amber-400 animate-spin" />
+              <p className="text-sm font-semibold text-white">Connecting to Room {roomId}...</p>
+              <p className="text-xs text-neutral-500">
+                {connectionError || 'Loading live auction room'}
+              </p>
+              <button
+                type="button"
+                onClick={handleClearInviteToHome}
+                className="mt-2 px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-xs text-neutral-300 font-semibold transition-colors"
+              >
+                Back to Home
+              </button>
+            </div>
+          )}
         </main>
       ) : isViewportLocked ? (
         <AuctionStage

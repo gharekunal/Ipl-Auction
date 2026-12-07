@@ -14,6 +14,7 @@ import {
 import { INITIAL_TEAMS } from '../data/teams';
 import { RoomState, Team } from '../types/auction';
 import { PWAInstallButton } from './PWAInstallButton';
+import { getApiUrl } from '../utils/serverConfig';
 
 interface LandingWizardProps {
   /** Present when the user opened a direct WhatsApp invite link like /room/RL4MUA */
@@ -83,8 +84,16 @@ export const LandingWizard: React.FC<LandingWizardProps> = ({
     let cancelled = false;
     const fetchRoomSnapshot = async () => {
       try {
-        const res = await fetch(`/api/rooms/${encodeURIComponent(inviteRoomId)}`);
-        if (!res.ok) return;
+        const res = await fetch(getApiUrl(`/api/rooms/${encodeURIComponent(inviteRoomId)}/preview`));
+        if (!res.ok) {
+          if (!cancelled) setLoadingInvite(false);
+          return;
+        }
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) {
+          if (!cancelled) setLoadingInvite(false);
+          return;
+        }
         const data: RoomState = await res.json();
         if (!cancelled) {
           setInvitePreview(data);

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import confetti from 'canvas-confetti';
 import { ChatMessage, HammerStage, RoomState } from '../types/auction';
 import { auctionAudio } from '../utils/audio';
+import { getApiUrl, getWsUrl } from '../utils/serverConfig';
 
 interface UseAuctionSocketProps {
   roomId: string | null;
@@ -29,12 +30,18 @@ export function useAuctionSocket({
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [isConnected, setIsConnected] = useState<boolean>(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [serverUnavailable, setServerUnavailable] = useState<boolean>(false);
   const [lastNotification, setLastNotification] = useState<ToastNotice | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [reconnectNonce, setReconnectNonce] = useState<number>(0);
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fallbackFetchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fallbackAbortRef = useRef<AbortController | null>(null);
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasStateRef = useRef<boolean>(false);
+  const serverUnavailableRef = useRef<boolean>(false);
   const prevHammerStageRef = useRef<HammerStage>('bidding');
   const prevCountdownRef = useRef<number>(10);
 
@@ -45,6 +52,8 @@ export function useAuctionSocket({
   userNameRef.current = userName;
   teamIdRef.current = teamId;
   initialSettingsRef.current = initialSettings;
+  hasStateRef.current = Boolean(roomState);
+  serverUnavailableRef.current = serverUnavailable;
 
   const showToast = useCallback((message: string, type: ToastNotice['type']) => {
     setLastNotification({ id: `${Date.now()}`, message, type });
@@ -54,48 +63,128 @@ export function useAuctionSocket({
     }, 4500);
   }, []);
 
-  // Immediate HTTP bootstrap so the room renders right away even while WebSocket handshakes
+  const cancelFallbackFetch = useCallback(() => {
+    if (fallbackFetchTimeoutRef.current) {
+      clearTimeout(fallbackFetchTimeoutRef.current);
+      fallbackFetchTimeoutRef.current = null;
+    }
+    if (fallbackAbortRef.current) {
+      fallbackAbortRef.current.abort();
+      fallbackAbortRef.current = null;
+    }
+  }, []);
+
+  // Verify whether a live Node backend is actually running at the target origin
+  const verifyBackendHealth = useCallback(async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    try {
+      const res = await fetch(getApiUrl('/api/health'), {
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        setServerUnavailable(true);
+        setConnectionError('Live auction server is not running on this host.');
+        return false;
+      }
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setServerUnavailable(true);
+        setConnectionError('Live auction server is not running on this host.');
+        return false;
+      }
+      const payload = await res.json();
+      if (payload?.status === 'ok') {
+        setServerUnavailable(false);
+        return true;
+      }
+      setServerUnavailable(true);
+      setConnectionError('Live auction server is not running on this host.');
+      return false;
+    } catch {
+      setServerUnavailable(true);
+      setConnectionError('Unable to reach live auction server.');
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }, []);
+
+  // Delayed HTTP bootstrap fallback: only runs if WebSocket hasn't delivered init_state in 350ms
+  // (avoids downloading room state twice on normal fast WebSocket joins!)
   useEffect(() => {
     if (!enabled || !roomId) {
+      cancelFallbackFetch();
       setRoomState(null);
       setChatMessages([]);
       setIsConnected(false);
       setConnectionError(null);
+      setServerUnavailable(false);
       return;
     }
 
     let cancelled = false;
-    fetch(`/api/rooms/${encodeURIComponent(roomId)}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: RoomState | null) => {
-        if (!cancelled && data && data.roomId) {
-          setRoomState((prev) => prev || data);
-          if (Array.isArray(data.chatMessages)) {
-            setChatMessages((prev) => (prev.length > 0 ? prev : data.chatMessages));
-          }
-        }
+    cancelFallbackFetch();
+
+    fallbackFetchTimeoutRef.current = setTimeout(() => {
+      if (cancelled || hasStateRef.current) return;
+      const controller = new AbortController();
+      fallbackAbortRef.current = controller;
+
+      fetch(getApiUrl(`/api/rooms/${encodeURIComponent(roomId)}`), {
+        signal: controller.signal,
       })
-      .catch(() => {
-        // WebSocket connect handles errors/retries
-      });
+        .then(async (res) => {
+          if (!res.ok) return null;
+          const ct = res.headers.get('content-type') || '';
+          if (!ct.includes('application/json')) return null;
+          return (await res.json()) as RoomState;
+        })
+        .then((data) => {
+          if (!cancelled && data && data.roomId) {
+            setServerUnavailable(false);
+            setRoomState((prev) => prev || data);
+            if (Array.isArray(data.chatMessages)) {
+              setChatMessages((prev) => (prev.length > 0 ? prev : data.chatMessages));
+            }
+          }
+        })
+        .catch(() => {
+          // Handled by WebSocket health check
+        });
+    }, 350);
 
     return () => {
       cancelled = true;
+      cancelFallbackFetch();
     };
-  }, [enabled, roomId]);
+  }, [enabled, roomId, reconnectNonce, cancelFallbackFetch]);
 
   const connect = useCallback(() => {
     if (typeof window === 'undefined' || !enabled || !roomId) return;
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
+    if (wsRef.current) {
+      wsRef.current.onclose = null;
+      wsRef.current.onerror = null;
+      wsRef.current.close();
+      wsRef.current = null;
+    }
 
-    const ws = new WebSocket(wsUrl);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(getWsUrl());
+    } catch {
+      setServerUnavailable(true);
+      setConnectionError('Invalid live server URL.');
+      return;
+    }
     wsRef.current = ws;
 
     ws.onopen = () => {
       setIsConnected(true);
       setConnectionError(null);
+      setServerUnavailable(false);
       ws.send(
         JSON.stringify({
           type: 'join_room',
@@ -137,6 +226,50 @@ export function useAuctionSocket({
 
           if (data.hammerStage && data.hammerStage !== prevHammerStageRef.current) {
             prevHammerStageRef.current = data.hammerStage;
+          }
+          return;
+        }
+
+        // Lightweight ~1KB delta for joins, leaves, team picks, renames, and settings updates
+        if (type === 'room_meta_delta') {
+          const incomingMsgs: ChatMessage[] = Array.isArray(data.newChatMessages)
+            ? data.newChatMessages
+            : [];
+
+          setRoomState((prev) => {
+            if (!prev) return prev;
+            const existingIds = new Set((prev.chatMessages || []).map((m) => m.id));
+            const uniqueNew = incomingMsgs.filter((m) => !existingIds.has(m.id));
+            const nextChat =
+              uniqueNew.length > 0
+                ? [...(prev.chatMessages || []), ...uniqueNew].slice(-150)
+                : prev.chatMessages;
+
+            return {
+              ...prev,
+              hostUserId: data.hostUserId ?? prev.hostUserId,
+              status: data.status ?? prev.status,
+              startingPurse: data.startingPurse ?? prev.startingPurse,
+              bidTimerSeconds: data.bidTimerSeconds ?? prev.bidTimerSeconds,
+              countdown: typeof data.countdown === 'number' ? data.countdown : prev.countdown,
+              connectedUsers: Array.isArray(data.connectedUsers)
+                ? data.connectedUsers
+                : prev.connectedUsers,
+              teams: Array.isArray(data.teams) ? data.teams : prev.teams,
+              chatMessages: nextChat,
+            };
+          });
+
+          if (incomingMsgs.length > 0) {
+            setChatMessages((prev) => {
+              const existingIds = new Set(prev.map((m) => m.id));
+              const uniqueNew = incomingMsgs.filter((m) => !existingIds.has(m.id));
+              return uniqueNew.length > 0 ? [...prev, ...uniqueNew].slice(-150) : prev;
+            });
+          }
+
+          if (data.eventType === 'settings_updated' && data.summary) {
+            showToast(`Room settings updated: ${data.summary}`, 'info');
           }
           return;
         }
@@ -202,6 +335,8 @@ export function useAuctionSocket({
         }
 
         if (state) {
+          cancelFallbackFetch();
+          setServerUnavailable(false);
           setRoomState(state);
           if (Array.isArray(state.chatMessages)) {
             setChatMessages(state.chatMessages);
@@ -271,16 +406,27 @@ export function useAuctionSocket({
 
     ws.onclose = () => {
       setIsConnected(false);
-      reconnectTimeoutRef.current = setTimeout(() => {
-        connect();
-      }, 2000);
+      if (serverUnavailableRef.current) {
+        return;
+      }
+      if (!hasStateRef.current) {
+        verifyBackendHealth().then((healthy) => {
+          if (healthy) {
+            reconnectTimeoutRef.current = setTimeout(() => connect(), 1500);
+          }
+        });
+      } else {
+        reconnectTimeoutRef.current = setTimeout(() => {
+          connect();
+        }, 2000);
+      }
     };
 
     ws.onerror = () => {
       setConnectionError('Reconnecting to live auction server...');
       ws.close();
     };
-  }, [enabled, roomId, userId, showToast]);
+  }, [enabled, roomId, userId, showToast, cancelFallbackFetch, verifyBackendHealth]);
 
   useEffect(() => {
     if (!enabled || !roomId) return;
@@ -288,12 +434,21 @@ export function useAuctionSocket({
     return () => {
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
       if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
+      cancelFallbackFetch();
       if (wsRef.current) {
         wsRef.current.onclose = null;
+        wsRef.current.onerror = null;
         wsRef.current.close();
       }
     };
-  }, [connect, enabled, roomId]);
+  }, [connect, enabled, roomId, reconnectNonce, cancelFallbackFetch]);
+
+  const retryConnection = useCallback(() => {
+    setServerUnavailable(false);
+    serverUnavailableRef.current = false;
+    setConnectionError(null);
+    setReconnectNonce((n) => n + 1);
+  }, []);
 
   const send = useCallback(
     (payload: Record<string, unknown>) => {
@@ -370,6 +525,8 @@ export function useAuctionSocket({
     roomState,
     isConnected,
     connectionError,
+    serverUnavailable,
+    retryConnection,
     lastNotification,
     chatMessages,
     placeBid,

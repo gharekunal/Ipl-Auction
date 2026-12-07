@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Request, Response } from 'express';
 import { createServer } from 'http';
+import { gzipSync } from 'zlib';
 import { WebSocketServer, WebSocket } from 'ws';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -29,7 +30,13 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const server = createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({
+  server,
+  path: '/ws',
+  perMessageDeflate: {
+    threshold: 1024,
+  },
+});
 
 // Keep WebSocket connections alive behind Cloud Run & mobile proxies
 const wsHeartbeatInterval = setInterval(() => {
@@ -44,6 +51,33 @@ wss.on('close', () => clearInterval(wsHeartbeatInterval));
 const PORT = process.env.PORT || 3000;
 
 app.use(express.json());
+
+// Allow static frontends (e.g. custom domain on Vercel) to connect via VITE_BACKEND_URL
+app.use('/api', (req: Request, res: Response, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') {
+    res.sendStatus(204);
+    return;
+  }
+  next();
+});
+
+function sendCompressedJson(req: Request, res: Response, data: unknown) {
+  const json = JSON.stringify(data);
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (acceptEncoding.includes('gzip') && json.length > 1024) {
+    const compressed = gzipSync(json);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.send(compressed);
+    return;
+  }
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.send(json);
+}
 
 // Initialize Gemini SDK instance following @google/genai guidelines
 function getAiClient(): GoogleGenAI | null {
@@ -105,6 +139,29 @@ function shufflePlayersWithinSets(rawPlayers: Player[]): Player[] {
   return shuffled;
 }
 
+function createSlimPlayer(p: Player): Player {
+  return {
+    id: p.id,
+    name: p.name,
+    country: p.country,
+    isOverseas: p.isOverseas,
+    role: p.role,
+    battingStyle: p.battingStyle,
+    ...(p.bowlingStyle ? { bowlingStyle: p.bowlingStyle } : {}),
+    basePrice: p.basePrice,
+    rating: p.rating,
+    breakdown: { ...p.breakdown },
+    stats: {
+      matches: 0,
+      ...(typeof p.stats?.strikeRate === 'number' ? { strikeRate: p.stats.strikeRate } : {}),
+    },
+    recentForm: [],
+    tags: [...p.tags],
+    status: p.status,
+    auctionSet: p.auctionSet,
+  };
+}
+
 function createNewRoomState(
   roomId: string,
   hostUserId: string = '',
@@ -118,7 +175,7 @@ function createNewRoomState(
     remainingPurse: startingPurse,
   }));
   const players: Player[] = shufflePlayersWithinSets(
-    JSON.parse(JSON.stringify(INITIAL_PLAYERS)) as Player[]
+    INITIAL_PLAYERS.map(createSlimPlayer)
   );
 
   return {
@@ -196,13 +253,43 @@ function appendChatMessage(
   return full;
 }
 
-function broadcastDelta(room: InternalRoom, payloadObj: Record<string, unknown>) {
+function broadcastDelta(
+  room: InternalRoom,
+  payloadObj: Record<string, unknown>,
+  excludeUserId?: string
+) {
   const payload = JSON.stringify(payloadObj);
-  room.clients.forEach(({ ws }) => {
+  room.clients.forEach(({ ws }, clientUserId) => {
+    if (excludeUserId && clientUserId === excludeUserId) return;
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(payload);
     }
   });
+}
+
+function broadcastRoomMetaDelta(
+  room: InternalRoom,
+  eventType: string,
+  extraData: Record<string, unknown> = {},
+  excludeUserId?: string
+) {
+  const { state } = room;
+  broadcastDelta(
+    room,
+    {
+      type: 'room_meta_delta',
+      eventType,
+      hostUserId: state.hostUserId,
+      status: state.status,
+      startingPurse: state.startingPurse,
+      bidTimerSeconds: state.bidTimerSeconds,
+      countdown: state.countdown,
+      connectedUsers: state.connectedUsers,
+      teams: state.teams,
+      ...extraData,
+    },
+    excludeUserId
+  );
 }
 
 function getOrCreateRoom(roomId: string): InternalRoom {
@@ -1057,36 +1144,42 @@ wss.on('connection', (ws: WebSocket) => {
 
           room.clients.set(userId, { ws, user: existingUser });
 
+          const appendedMessages: ChatMessage[] = [];
           if (!wasAlreadyConnected) {
             const userTeam = existingUser.teamId
               ? room.state.teams.find(t => t.id === existingUser!.teamId)
               : null;
-            appendChatMessage(room, {
-              kind: 'join',
-              userId: existingUser.userId,
-              userName: existingUser.userName,
-              teamId: userTeam?.id || null,
-              teamName: userTeam?.name,
-              teamShortName: userTeam?.shortName,
-              teamColor: userTeam?.primaryColor,
-              text: `${existingUser.userName} joined the auction room`,
-            });
+            appendedMessages.push(
+              appendChatMessage(room, {
+                kind: 'join',
+                userId: existingUser.userId,
+                userName: existingUser.userName,
+                teamId: userTeam?.id || null,
+                teamName: userTeam?.name,
+                teamShortName: userTeam?.shortName,
+                teamColor: userTeam?.primaryColor,
+                text: `${existingUser.userName} joined the auction room`,
+              })
+            );
           }
 
           if (autoClaimedTeam) {
-            appendChatMessage(room, {
-              kind: 'team_select',
-              userId: existingUser.userId,
-              userName: existingUser.userName,
-              teamId: autoClaimedTeam.id,
-              teamName: autoClaimedTeam.name,
-              teamCity: autoClaimedTeam.city,
-              teamShortName: autoClaimedTeam.shortName,
-              teamColor: autoClaimedTeam.primaryColor,
-              text: `${existingUser.userName} selected ${autoClaimedTeam.city}`,
-            });
+            appendedMessages.push(
+              appendChatMessage(room, {
+                kind: 'team_select',
+                userId: existingUser.userId,
+                userName: existingUser.userName,
+                teamId: autoClaimedTeam.id,
+                teamName: autoClaimedTeam.name,
+                teamCity: autoClaimedTeam.city,
+                teamShortName: autoClaimedTeam.shortName,
+                teamColor: autoClaimedTeam.primaryColor,
+                text: `${existingUser.userName} selected ${autoClaimedTeam.city}`,
+              })
+            );
           }
 
+          // Send full state ONCE only to the newly joined client
           ws.send(
             JSON.stringify({
               type: 'init_state',
@@ -1095,7 +1188,13 @@ wss.on('connection', (ws: WebSocket) => {
             })
           );
 
-          broadcastRoomState(room, 'user_joined', { user: existingUser });
+          // Notify other connected friends with a tiny ~1KB presence delta (no 600-player re-broadcast!)
+          broadcastRoomMetaDelta(
+            room,
+            'user_joined',
+            { user: existingUser, newChatMessages: appendedMessages },
+            userId
+          );
           break;
         }
 
@@ -1114,7 +1213,7 @@ wss.on('connection', (ws: WebSocket) => {
             managedTeam.claimedByUserName = cleanName;
           }
 
-          appendChatMessage(room, {
+          const renameMsg = appendChatMessage(room, {
             kind: 'system',
             userId,
             userName: cleanName,
@@ -1124,7 +1223,11 @@ wss.on('connection', (ws: WebSocket) => {
             text: `${prevName} is now known as ${cleanName}`,
           });
 
-          broadcastRoomState(room, 'user_updated', { userId, userName: cleanName });
+          broadcastRoomMetaDelta(room, 'user_updated', {
+            userId,
+            userName: cleanName,
+            newChatMessages: [renameMsg],
+          });
           break;
         }
 
@@ -1163,7 +1266,7 @@ wss.on('connection', (ws: WebSocket) => {
           targetTeam.isBot = false;
           user.teamId = teamId;
 
-          appendChatMessage(room, {
+          const claimMsg = appendChatMessage(room, {
             kind: 'team_select',
             userId,
             userName: user.userName,
@@ -1178,7 +1281,12 @@ wss.on('connection', (ws: WebSocket) => {
             },
           });
 
-          broadcastRoomState(room, 'team_claimed', { teamId, userId, userName: user.userName });
+          broadcastRoomMetaDelta(room, 'team_claimed', {
+            teamId,
+            userId,
+            userName: user.userName,
+            newChatMessages: [claimMsg],
+          });
           break;
         }
 
@@ -1304,15 +1412,14 @@ wss.on('connection', (ws: WebSocket) => {
           }
 
           if (changes.length > 0) {
-            appendChatMessage(room, {
+            const settingsMsg = appendChatMessage(room, {
               kind: 'system',
               userId,
               text: `⚙️ Host updated settings: ${changes.join(' · ')}`,
             });
-            broadcastRoomState(room, 'settings_updated', {
-              bidTimerSeconds: room.state.bidTimerSeconds,
-              startingPurse: room.state.startingPurse,
+            broadcastRoomMetaDelta(room, 'settings_updated', {
               summary: changes.join(' · '),
+              newChatMessages: [settingsMsg],
             });
           }
           break;
@@ -1598,20 +1705,26 @@ wss.on('connection', (ws: WebSocket) => {
           room.state.connectedUsers[0].isHost = true;
         }
 
+        const leaveMessages: ChatMessage[] = [];
         if (departingUser) {
-          appendChatMessage(room, {
-            kind: 'leave',
-            userId: departingUser.userId,
-            userName: departingUser.userName,
-            teamId: departingTeam?.id || null,
-            teamName: departingTeam?.name,
-            teamShortName: departingTeam?.shortName,
-            teamColor: departingTeam?.primaryColor,
-            text: `${departingUser.userName} left the auction room`,
-          });
+          leaveMessages.push(
+            appendChatMessage(room, {
+              kind: 'leave',
+              userId: departingUser.userId,
+              userName: departingUser.userName,
+              teamId: departingTeam?.id || null,
+              teamName: departingTeam?.name,
+              teamShortName: departingTeam?.shortName,
+              teamColor: departingTeam?.primaryColor,
+              text: `${departingUser.userName} left the auction room`,
+            })
+          );
         }
 
-        broadcastRoomState(room, 'user_left', { userId: userSession.userId });
+        broadcastRoomMetaDelta(room, 'user_left', {
+          userId: userSession.userId,
+          newChatMessages: leaveMessages,
+        });
       }
     }
   });
@@ -1624,9 +1737,28 @@ app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ status: 'ok', serverTime: new Date().toISOString() });
 });
 
+// Ultra-lightweight room preview (~1KB) for WhatsApp invite links before entering dashboard
+app.get('/api/rooms/:roomId/preview', (req: Request, res: Response) => {
+  const room = getOrCreateRoom(req.params.roomId);
+  const { state } = room;
+  sendCompressedJson(req, res, {
+    roomId: state.roomId,
+    roomName: state.roomName,
+    hostUserId: state.hostUserId,
+    status: state.status,
+    startingPurse: state.startingPurse,
+    bidTimerSeconds: state.bidTimerSeconds,
+    connectedUsers: state.connectedUsers,
+    teams: state.teams.map((t) => ({
+      ...t,
+      playersBought: [],
+    })),
+  });
+});
+
 app.get('/api/rooms/:roomId', (req: Request, res: Response) => {
   const room = getOrCreateRoom(req.params.roomId);
-  res.json(room.state);
+  sendCompressedJson(req, res, room.state);
 });
 
 // Individual Team AI Tactical Scout (Gemini 4 Hydrogen)

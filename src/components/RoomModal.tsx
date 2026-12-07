@@ -166,10 +166,17 @@ export const RoomModal: React.FC<RoomModalProps> = ({
         <div className="space-y-2">
           <label className="text-xs font-semibold text-neutral-300 block">How do you want to play?</label>
           <div className="space-y-2">
-            <button
-              type="button"
+            <div
+              role="button"
+              tabIndex={0}
               onClick={() => setMode('join')}
-              className={`w-full text-left p-3 rounded-xl border transition-all ${
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setMode('join');
+                }
+              }}
+              className={`w-full text-left p-3 rounded-xl border transition-all cursor-pointer ${
                 mode === 'join'
                   ? 'border-[#FACC15]/70 bg-[#FACC15]/10'
                   : 'border-neutral-800 bg-[#18181b] hover:border-neutral-700'
@@ -200,7 +207,7 @@ export const RoomModal: React.FC<RoomModalProps> = ({
               </div>
 
               {mode === 'join' && (
-                <div className="mt-2.5 pl-6">
+                <div className="mt-2.5 pl-6" onClick={(e) => e.stopPropagation()}>
                   <input
                     type="text"
                     value={inputRoomId}
@@ -210,7 +217,7 @@ export const RoomModal: React.FC<RoomModalProps> = ({
                   />
                 </div>
               )}
-            </button>
+            </div>
 
             <button
               type="button"
