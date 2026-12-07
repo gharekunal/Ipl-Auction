@@ -1,15 +1,16 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { PitchCondition, Player, Team } from '../types/auction';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Player, Team } from '../types/auction';
 import { calculateBestXI } from '../utils/bestXiCalculator';
 import {
   Shield,
-  AlertTriangle,
-  CheckCircle,
   Globe,
-  Flame,
-  Users,
   User,
-  ArrowUpRight,
+  ArrowLeftRight,
+  RotateCcw,
+  PlusCircle,
+  Trophy,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { getRoleBadgeClasses } from './PlayersListModal';
 
@@ -23,20 +24,73 @@ interface BestXIViewProps {
   onSelectPlayerToAuction?: (playerId: string) => void;
 }
 
-const MIN_SQUAD_SIZE = 18;
+type RatingTab = 'batting' | 'bowling' | 'bestxi' | 'squad';
+
 const MAX_SQUAD_SIZE = 25;
 const MAX_OVERSEAS = 8;
+
+function formatCompactCr(lakhs: number): string {
+  if (lakhs >= 100) {
+    const cr = lakhs / 100;
+    const rounded = Number(cr.toFixed(2));
+    return `₹${rounded % 1 === 0 ? rounded.toFixed(1) : rounded} Cr`;
+  }
+  return `₹${lakhs} L`;
+}
+
+// Compute Full-Squad rating (evaluates ENTIRE bought squad depth, balance & quality — not just 11)
+function computeSquadRating(team: Team, xiOverall: number): number {
+  const squad = team.playersBought;
+  if (squad.length === 0) return 0;
+
+  const avgQuality = squad.reduce((sum, p) => sum + p.rating, 0) / squad.length;
+  const wks = squad.filter((p) => p.role === 'Wicketkeeper').length;
+  const bats = squad.filter((p) => p.role === 'Batter').length;
+  const ars = squad.filter((p) => p.role === 'All-Rounder').length;
+  const pacers = squad.filter((p) => p.role === 'Fast Bowler').length;
+  const spinners = squad.filter((p) => p.role === 'Spin Bowler').length;
+
+  let depthBonus = 0;
+  if (squad.length >= 18) depthBonus += 10;
+  else if (squad.length >= 14) depthBonus += 6;
+  else if (squad.length >= 11) depthBonus += 3;
+  else depthBonus -= (11 - squad.length) * 3;
+
+  let roleBalance = 0;
+  if (wks >= 2) roleBalance += 3;
+  else if (wks === 1) roleBalance += 1;
+  else roleBalance -= 5;
+
+  if (bats >= 4) roleBalance += 2;
+  if (ars >= 3) roleBalance += 3;
+  if (pacers >= 3) roleBalance += 3;
+  if (spinners >= 2) roleBalance += 3;
+
+  const raw = Math.round(avgQuality * 0.48 + xiOverall * 0.42 + depthBonus + roleBalance);
+  return Math.max(10, Math.min(99, raw));
+}
+
+function getPositionGroup(role: Player['role']): 'wk' | 'bat' | 'ar' | 'bowl' {
+  if (role === 'Wicketkeeper') return 'wk';
+  if (role === 'Batter') return 'bat';
+  if (role === 'All-Rounder') return 'ar';
+  return 'bowl';
+}
 
 export const BestXIView: React.FC<BestXIViewProps> = ({
   myTeam,
   inspectedTeamId,
   teams,
 }) => {
-  const [pitch, setPitch] = useState<PitchCondition>('flat');
   const [activeTeamId, setActiveTeamId] = useState<string>(
     inspectedTeamId || myTeam?.id || teams[0]?.id || 'mi'
   );
-  const topSectionRef = useRef<HTMLDivElement>(null);
+  const [activeRatingTab, setActiveRatingTab] = useState<RatingTab>('bestxi');
+  const [showCompareDrawer, setShowCompareDrawer] = useState<boolean>(false);
+
+  // Per-team custom Best XI overrides (player IDs)
+  const [customXIByTeam, setCustomXIByTeam] = useState<Record<string, string[]>>({});
+  const [swappingSlotIdx, setSwappingSlotIdx] = useState<number | null>(null);
 
   useEffect(() => {
     if (inspectedTeamId) {
@@ -46,81 +100,172 @@ export const BestXIView: React.FC<BestXIViewProps> = ({
     }
   }, [inspectedTeamId, myTeam]);
 
-  // Pre-compute Best XI results for all 10 teams so switching and comparing is instant
-  const allTeamResults = useMemo(() => {
-    return teams.map((team) => ({
-      team,
-      result: calculateBestXI(team, pitch),
-    }));
-  }, [teams, pitch]);
+  useEffect(() => {
+    setSwappingSlotIdx(null);
+  }, [activeTeamId]);
+
+  // Compute all 4 ratings for every franchise (instant & deterministic)
+  const allTeamMetrics = useMemo(() => {
+    return teams.map((team) => {
+      const xiResult = calculateBestXI(team, 'flat');
+      const squadRating = computeSquadRating(team, xiResult.ratings.overall);
+      return {
+        team,
+        xiResult,
+        ratings: {
+          batting: xiResult.ratings.battingDepth,
+          bowling: xiResult.ratings.bowlingVariety,
+          bestxi: xiResult.ratings.overall,
+          squad: squadRating,
+        },
+      };
+    });
+  }, [teams]);
 
   const activeEntry =
-    allTeamResults.find((entry) => entry.team.id === activeTeamId) || allTeamResults[0];
+    allTeamMetrics.find((m) => m.team.id === activeTeamId) || allTeamMetrics[0];
   const currentTeam = activeEntry?.team;
-  const bestXIResult = activeEntry?.result;
+  const xiResult = activeEntry?.xiResult;
 
-  const otherTeamEntries = useMemo(() => {
-    return allTeamResults.filter((entry) => entry.team.id !== currentTeam?.id);
-  }, [allTeamResults, currentTeam]);
+  // Ranked list for the selected rating tab (only teams with players, or all teams)
+  const rankedForTab = useMemo(() => {
+    return [...allTeamMetrics].sort((a, b) => {
+      const diff = b.ratings[activeRatingTab] - a.ratings[activeRatingTab];
+      if (diff !== 0) return diff;
+      return b.team.playersBought.length - a.team.playersBought.length;
+    });
+  }, [allTeamMetrics, activeRatingTab]);
 
-  const handleSelectTeamToInspect = (teamId: string, scrollTop = false) => {
-    setActiveTeamId(teamId);
-    if (scrollTop) {
-      topSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  // Resolve current displayed Best XI (auto-suggested or user-swapped)
+  const displayedXI = useMemo(() => {
+    if (!currentTeam || !xiResult) return [];
+    const customIds = customXIByTeam[currentTeam.id];
+    if (!customIds || customIds.length === 0) return xiResult.playingXI;
+    const byId = new Map(currentTeam.playersBought.map((p) => [p.id, p]));
+    const resolved = customIds.map((id) => byId.get(id)).filter(Boolean) as Player[];
+    if (resolved.length === xiResult.playingXI.length) return resolved;
+    return xiResult.playingXI;
+  }, [currentTeam, xiResult, customXIByTeam]);
+
+  // Suggested missing roles to add in the auction
+  const suggestedAdditions = useMemo(() => {
+    if (!currentTeam) return [];
+    const squad = currentTeam.playersBought;
+    const tips: string[] = [];
+    const wks = squad.filter((p) => p.role === 'Wicketkeeper').length;
+    const bats = squad.filter((p) => p.role === 'Batter').length;
+    const ars = squad.filter((p) => p.role === 'All-Rounder').length;
+    const pacers = squad.filter((p) => p.role === 'Fast Bowler').length;
+    const spinners = squad.filter((p) => p.role === 'Spin Bowler').length;
+
+    if (wks === 0) tips.push('Add a Wicketkeeper');
+    if (bats < 3) tips.push(`Add ${3 - bats} Top-Order Batter${3 - bats > 1 ? 's' : ''}`);
+    if (ars < 2) tips.push('Add an All-Rounder for balance');
+    if (pacers < 2) tips.push('Add a Fast Bowler');
+    if (spinners < 1) tips.push('Add a Spin Bowler');
+    if (squad.length < 11 && tips.length === 0) {
+      tips.push(`Need ${11 - squad.length} more player${11 - squad.length > 1 ? 's' : ''} for a full XI`);
     }
-  };
+    return tips.slice(0, 3);
+  }, [currentTeam]);
 
-  const formatMoney = (lakhs: number): string => {
-    if (lakhs >= 100) return `₹${(lakhs / 100).toFixed(2)} Cr`;
-    return `₹${lakhs} L`;
-  };
+  if (!currentTeam || !xiResult) return null;
 
-  if (!currentTeam || !bestXIResult) return null;
+  const spent = Math.max(0, currentTeam.totalPurse - currentTeam.remainingPurse);
+  const xiPlayerIds = new Set(displayedXI.map((p) => p.id));
+  const overseasInDisplayedXI = displayedXI.filter((p) => p.isOverseas).length;
 
-  const benchExcludingImpact = bestXIResult.bench.filter(
-    (p) => p.id !== bestXIResult.impactPlayer?.id
+  // Column 1: Batting unit (Wicketkeepers + Batters)
+  const wicketkeepers = currentTeam.playersBought.filter((p) => p.role === 'Wicketkeeper');
+  const batters = currentTeam.playersBought.filter((p) => p.role === 'Batter');
+
+  // Column 2: Bowling & All-Round unit (All-Rounders + Bowlers)
+  const allRounders = currentTeam.playersBought.filter((p) => p.role === 'All-Rounder');
+  const bowlers = currentTeam.playersBought.filter(
+    (p) => p.role === 'Fast Bowler' || p.role === 'Spin Bowler'
   );
 
-  return (
-    <div ref={topSectionRef} className="space-y-6 pb-8">
-      {/* =================================================================== */}
-      {/* 1-TAP TEAM SWITCHER BAR (No clumsy dropdown!)                        */}
-      {/* =================================================================== */}
-      <div className="bg-[#141414] border border-neutral-800 rounded-xl p-3 space-y-2.5">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <span className="text-xs font-bold text-neutral-300 flex items-center gap-1.5">
-            <Users className="w-3.5 h-3.5 text-amber-400" />
-            Tap any franchise to view ratings &amp; Best XI
-          </span>
+  // Find similar squad alternatives for the slot being swapped
+  const getSimilarAlternatives = (slotPlayer: Player): Player[] => {
+    const slotGroup = getPositionGroup(slotPlayer.role);
+    const othersNotInXI = currentTeam.playersBought.filter((p) => !xiPlayerIds.has(p.id));
+    // Respect max 4 overseas rule when swapping an Indian player for an OS player
+    const valid = othersNotInXI.filter((cand) => {
+      const nextOS =
+        overseasInDisplayedXI - (slotPlayer.isOverseas ? 1 : 0) + (cand.isOverseas ? 1 : 0);
+      return nextOS <= 4;
+    });
 
-          {/* Pitch Condition Selector */}
-          <div className="flex items-center bg-[#0b0b0d] p-0.5 rounded-lg border border-neutral-800">
-            {(
-              [
-                { id: 'flat', label: 'Flat' },
-                { id: 'spin', label: 'Spin' },
-                { id: 'green', label: 'Pace' },
-              ] as const
-            ).map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setPitch(p.id)}
-                className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition-colors ${
-                  pitch === p.id
-                    ? 'bg-[#FACC15] text-black'
-                    : 'text-neutral-400 hover:text-white'
-                }`}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
+    // Prioritize exact same role first, then same position group, then best remaining
+    return valid.sort((a, b) => {
+      const aExact = a.role === slotPlayer.role ? 2 : getPositionGroup(a.role) === slotGroup ? 1 : 0;
+      const bExact = b.role === slotPlayer.role ? 2 : getPositionGroup(b.role) === slotGroup ? 1 : 0;
+      if (bExact !== aExact) return bExact - aExact;
+      return b.rating - a.rating;
+    });
+  };
+
+  const handleSwapPlayer = (slotIdx: number, replacementId: string) => {
+    const currentIds = displayedXI.map((p) => p.id);
+    currentIds[slotIdx] = replacementId;
+    setCustomXIByTeam((prev) => ({
+      ...prev,
+      [currentTeam.id]: currentIds,
+    }));
+    setSwappingSlotIdx(null);
+  };
+
+  const handleResetCustomXI = () => {
+    setCustomXIByTeam((prev) => {
+      const copy = { ...prev };
+      delete copy[currentTeam.id];
+      return copy;
+    });
+    setSwappingSlotIdx(null);
+  };
+
+  const hasCustomXI = Boolean(customXIByTeam[currentTeam.id]);
+
+  const ratingTabs: { id: RatingTab; label: string; score: number; color: string }[] = [
+    { id: 'batting', label: 'Best Batting', score: activeEntry.ratings.batting, color: 'text-emerald-400' },
+    { id: 'bowling', label: 'Best Bowling', score: activeEntry.ratings.bowling, color: 'text-purple-400' },
+    { id: 'bestxi', label: 'Best XI', score: activeEntry.ratings.bestxi, color: 'text-amber-400' },
+    { id: 'squad', label: 'Best Squad', score: activeEntry.ratings.squad, color: 'text-cyan-400' },
+  ];
+
+  const renderSquadPlayerRow = (p: Player) => {
+    const inXI = xiPlayerIds.has(p.id);
+    return (
+      <div
+        key={p.id}
+        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#18181c] border border-neutral-800/80 text-xs"
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="font-bold text-white truncate">{p.name}</span>
+          {p.isOverseas && (
+            <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-purple-500/20 text-purple-400 text-[9px] font-bold shrink-0">
+              <Globe className="w-2.5 h-2.5" /> OS
+            </span>
+          )}
+          {inXI && (
+            <span className="px-1 py-0.5 rounded bg-amber-400/15 text-amber-400 text-[9px] font-extrabold shrink-0">
+              XI
+            </span>
+          )}
         </div>
+        <span className="font-mono font-extrabold text-amber-400 tabular-nums shrink-0 text-[11px]">
+          {formatCompactCr(p.soldPrice || p.basePrice)}
+        </span>
+      </div>
+    );
+  };
 
-        {/* 5-Column Quick-Tap Franchise Buttons */}
+  return (
+    <div className="space-y-3.5 pb-6">
+      {/* 1. COMPACT 1-TAP 10-TEAM SELECTOR */}
+      <div className="bg-[#141417] border border-neutral-800 rounded-xl p-2.5">
         <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5">
-          {allTeamResults.map(({ team, result }) => {
+          {allTeamMetrics.map(({ team }) => {
             const isActive = team.id === currentTeam.id;
             const isMine = myTeam?.id === team.id;
 
@@ -128,11 +273,11 @@ export const BestXIView: React.FC<BestXIViewProps> = ({
               <button
                 key={team.id}
                 type="button"
-                onClick={() => handleSelectTeamToInspect(team.id, false)}
-                className={`p-1.5 rounded-xl border flex flex-col items-center gap-0.5 transition-all relative ${
+                onClick={() => setActiveTeamId(team.id)}
+                className={`p-1.5 rounded-xl border flex flex-col items-center gap-0.5 transition-colors relative touch-manipulation ${
                   isActive
-                    ? 'border-[#FACC15] bg-[#FACC15]/15 ring-1 ring-[#FACC15]'
-                    : 'border-neutral-800/80 bg-[#18181b] hover:border-neutral-700 hover:bg-neutral-800/80'
+                    ? 'border-[#FACC15] bg-[#FACC15]/15'
+                    : 'border-neutral-800/80 bg-[#18181c] hover:border-neutral-700'
                 }`}
               >
                 {isMine && (
@@ -141,7 +286,7 @@ export const BestXIView: React.FC<BestXIViewProps> = ({
                   </span>
                 )}
                 <span
-                  className="w-7 h-7 rounded-full flex items-center justify-center font-black text-xs shadow-sm"
+                  className="w-7 h-7 rounded-full flex items-center justify-center font-black text-xs"
                   style={{
                     backgroundColor: team.primaryColor,
                     color: team.id === 'csk' ? '#09090b' : '#ffffff',
@@ -152,8 +297,8 @@ export const BestXIView: React.FC<BestXIViewProps> = ({
                 <span className="text-[10px] font-bold text-white leading-tight">
                   {team.shortName}
                 </span>
-                <span className="text-[9px] font-mono text-amber-400 tabular-nums leading-tight">
-                  {result.ratings.overall > 0 ? `${result.ratings.overall} XI` : `${team.playersBought.length}p`}
+                <span className="text-[9px] font-mono text-neutral-400 tabular-nums leading-tight">
+                  {team.playersBought.length}p
                 </span>
               </button>
             );
@@ -161,15 +306,13 @@ export const BestXIView: React.FC<BestXIViewProps> = ({
         </div>
       </div>
 
-      {/* =================================================================== */}
-      {/* UPPER SECTION: SELECTED TEAM RATINGS, BEST XI & BENCH               */}
-      {/* =================================================================== */}
-      <section className="space-y-4">
-        {/* Selected Franchise Identity Strip */}
-        <div className="bg-[#141414] border border-neutral-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+      {/* 2. EXACT REFERENCE PURSE / SPENT / OVERSEAS HEADER + 4 MINIMAL RATING TABS */}
+      <div className="bg-[#141417] border border-neutral-800 rounded-xl p-3.5 space-y-3">
+        {/* Team Name + Reference Purse / Spent / OS Line */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-neutral-800/80">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div
-              className="w-12 h-12 rounded-full flex items-center justify-center font-black text-lg shadow-lg shrink-0"
+              className="w-9 h-9 rounded-full flex items-center justify-center font-black text-sm shrink-0"
               style={{
                 backgroundColor: currentTeam.primaryColor,
                 color: currentTeam.id === 'csk' ? '#09090b' : '#ffffff',
@@ -179,451 +322,346 @@ export const BestXIView: React.FC<BestXIViewProps> = ({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-lg sm:text-xl font-black text-white truncate">
-                  {currentTeam.name}
-                </h2>
-                {myTeam?.id === currentTeam.id && (
-                  <span className="text-[10px] bg-amber-400/20 text-amber-400 border border-amber-400/40 px-2 py-0.5 rounded font-bold">
-                    YOUR TEAM
-                  </span>
-                )}
-              </div>
-              <div className="text-xs text-neutral-400 flex items-center gap-2 mt-0.5 flex-wrap">
-                <span className="flex items-center gap-1">
+                <h2 className="text-base font-extrabold text-white truncate">{currentTeam.name}</h2>
+                <span className="text-xs text-neutral-400 flex items-center gap-1">
                   <User className="w-3 h-3 text-amber-400" />
-                  <strong className="text-neutral-200">
-                    {currentTeam.claimedByUserName || 'Unclaimed'}
-                  </strong>
+                  {currentTeam.claimedByUserName || 'Unclaimed'}
                 </span>
-                <span>·</span>
-                <span>
-                  Purse:{' '}
-                  <strong className="text-green-400 font-mono">
-                    {formatMoney(currentTeam.remainingPurse)}
-                  </strong>
-                </span>
-                <span>·</span>
-                <span>
-                  Spent:{' '}
-                  <strong className="text-amber-400 font-mono">
-                    {formatMoney(Math.max(0, currentTeam.totalPurse - currentTeam.remainingPurse))}
-                  </strong>
-                </span>
-                <span>·</span>
-                <span>
-                  Squad:{' '}
-                  <strong className="text-white font-mono">
-                    {currentTeam.playersBought.length}/{MAX_SQUAD_SIZE}
-                  </strong>{' '}
-                  <span className="text-[10px] text-neutral-500">(Min {MIN_SQUAD_SIZE})</span>
-                </span>
-                <span>·</span>
-                <span>
-                  OS:{' '}
-                  <strong className="text-purple-400 font-mono">
-                    {currentTeam.overseasCount}/{MAX_OVERSEAS}
-                  </strong>
-                </span>
+              </div>
+              <div className="text-[11px] text-neutral-500 font-mono">
+                Squad {currentTeam.playersBought.length}/{MAX_SQUAD_SIZE}
               </div>
             </div>
           </div>
-        </div>
 
-        {/* 5-Metric Team Rating Cards (Overall, Batting, Bowling, Powerplay, Death) */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-          <div className="bg-[#141414] border border-amber-500/30 rounded-xl p-3.5 text-center">
-            <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
-              Overall Best XI
+          {/* Exact Reference 3-Metric Spend Bar: OS | Purse | Spent */}
+          <div className="flex items-center gap-3.5 flex-wrap text-xs font-mono font-extrabold tabular-nums">
+            <span className="text-purple-400">
+              OS: {currentTeam.overseasCount}
+              <span className="text-neutral-500 font-normal">/{MAX_OVERSEAS}</span>
             </span>
-            <span className="text-3xl font-mono font-black text-amber-400 block mt-1 tabular-nums">
-              {bestXIResult.ratings.overall}
-              <span className="text-sm text-neutral-500 font-semibold">/100</span>
+            <span className="text-green-400">
+              Purse: {formatCompactCr(currentTeam.remainingPurse)}
             </span>
-            <span className="text-[10px] text-neutral-500 block mt-0.5">
-              {bestXIResult.playingXI.length}/11 picked
-            </span>
-          </div>
-
-          <div className="bg-[#141414] border border-neutral-800 rounded-xl p-3.5 text-center">
-            <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
-              Batting Rating
-            </span>
-            <span className="text-2xl font-mono font-bold text-emerald-400 block mt-1 tabular-nums">
-              {bestXIResult.ratings.battingDepth}
-              <span className="text-xs text-neutral-500">/100</span>
-            </span>
-            <span className="text-[10px] text-neutral-500 block mt-0.5">
-              Depth through #8
-            </span>
-          </div>
-
-          <div className="bg-[#141414] border border-neutral-800 rounded-xl p-3.5 text-center">
-            <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
-              Bowling Rating
-            </span>
-            <span className="text-2xl font-mono font-bold text-purple-400 block mt-1 tabular-nums">
-              {bestXIResult.ratings.bowlingVariety}
-              <span className="text-xs text-neutral-500">/100</span>
-            </span>
-            <span className="text-[10px] text-neutral-500 block mt-0.5">
-              Pace + Spin mix
-            </span>
-          </div>
-
-          <div className="bg-[#141414] border border-neutral-800 rounded-xl p-3.5 text-center">
-            <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
-              Powerplay (1-6)
-            </span>
-            <span className="text-2xl font-mono font-bold text-cyan-400 block mt-1 tabular-nums">
-              {bestXIResult.ratings.powerplay}
-              <span className="text-xs text-neutral-500">/100</span>
-            </span>
-            <span className="text-[10px] text-neutral-500 block mt-0.5">
-              Early overs strike
-            </span>
-          </div>
-
-          <div className="bg-[#141414] border border-neutral-800 rounded-xl p-3.5 text-center col-span-2 sm:col-span-1">
-            <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
-              Death (16-20)
-            </span>
-            <span className="text-2xl font-mono font-bold text-rose-400 block mt-1 tabular-nums">
-              {bestXIResult.ratings.deathOvers}
-              <span className="text-xs text-neutral-500">/100</span>
-            </span>
-            <span className="text-[10px] text-neutral-500 block mt-0.5">
-              Clutch execution
+            <span className="text-amber-400">
+              Spent: {formatCompactCr(spent)}
             </span>
           </div>
         </div>
 
-        {/* Best XI Lineup + Bench & Strengths/Gaps */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {/* Left (7 cols): Best XI Lineup + Impact Player */}
-          <div className="lg:col-span-7 bg-[#141414] border border-neutral-800 rounded-xl p-4">
-            <div className="flex items-center justify-between border-b border-neutral-800 pb-2.5 mb-3 gap-2">
-              <div>
-                <h3 className="text-sm font-extrabold text-white flex items-center gap-1.5">
-                  <Shield className="w-4 h-4 text-amber-400" />
-                  Best XI Lineup ({pitch.toUpperCase()})
-                </h3>
-                <p className="text-[11px] text-neutral-400 mt-0.5">
-                  Max 4 overseas · balanced batting, keeper &amp; bowling attack
-                </p>
-              </div>
-              <span className="text-xs font-mono font-semibold text-neutral-400 shrink-0">
-                OS in XI:{' '}
-                <strong className="text-purple-400">
-                  {bestXIResult.squadSummary.overseasInXI}/4
-                </strong>
-              </span>
-            </div>
+        {/* 4 Minimal Rating Tabs (Best Batting | Best Bowling | Best XI | Best Squad) */}
+        <div className="space-y-2">
+          <div className="grid grid-cols-4 gap-1.5">
+            {ratingTabs.map((tab) => {
+              const selected = activeRatingTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    if (activeRatingTab === tab.id) {
+                      setShowCompareDrawer((v) => !v);
+                    } else {
+                      setActiveRatingTab(tab.id);
+                      setShowCompareDrawer(true);
+                    }
+                  }}
+                  className={`px-2 py-2 rounded-xl border text-center transition-colors touch-manipulation ${
+                    selected
+                      ? 'bg-[#1c1c21] border-[#FACC15]/70'
+                      : 'bg-[#101013] border-neutral-800/90 hover:border-neutral-700'
+                  }`}
+                >
+                  <div className="text-[10px] font-bold text-neutral-400 truncate">{tab.label}</div>
+                  <div className={`text-lg sm:text-xl font-mono font-black tabular-nums leading-tight mt-0.5 ${tab.color}`}>
+                    {tab.score}
+                    <span className="text-[10px] text-neutral-600 font-normal">/100</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
 
-            {bestXIResult.playingXI.length > 0 ? (
-              <div className="space-y-1.5">
-                {bestXIResult.playingXI.map((player, idx) => (
-                  <div
-                    key={player.id}
-                    className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#0d0d0f] border border-neutral-800/80 text-xs"
+          {/* Toggleable Compact League Comparison Strip for the Active Rating Tab */}
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-neutral-500">
+              Tap any rating above to compare all teams on{' '}
+              <strong className="text-neutral-300">
+                {ratingTabs.find((t) => t.id === activeRatingTab)?.label}
+              </strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowCompareDrawer((v) => !v)}
+              className="text-amber-400 hover:text-amber-300 font-bold flex items-center gap-0.5"
+            >
+              <Trophy className="w-3 h-3" />
+              <span>{showCompareDrawer ? 'Hide Rankings' : 'Compare Teams'}</span>
+              {showCompareDrawer ? (
+                <ChevronUp className="w-3 h-3" />
+              ) : (
+                <ChevronDown className="w-3 h-3" />
+              )}
+            </button>
+          </div>
+
+          {showCompareDrawer && (
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-1">
+              {rankedForTab.map((entry, idx) => {
+                const isSelected = entry.team.id === currentTeam.id;
+                return (
+                  <button
+                    key={entry.team.id}
+                    type="button"
+                    onClick={() => setActiveTeamId(entry.team.id)}
+                    className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-1.5 text-xs transition-colors ${
+                      isSelected
+                        ? 'bg-[#FACC15]/15 border-[#FACC15]/60'
+                        : 'bg-[#101013] border-neutral-800 hover:border-neutral-700'
+                    }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-5 font-mono text-neutral-500 font-bold text-[11px] shrink-0">
-                        #{idx + 1}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[10px] font-mono text-neutral-500">#{idx + 1}</span>
+                      <span
+                        className="w-4 h-4 rounded-full flex items-center justify-center text-[8px] font-black shrink-0"
+                        style={{
+                          backgroundColor: entry.team.primaryColor,
+                          color: entry.team.id === 'csk' ? '#09090b' : '#ffffff',
+                        }}
+                      >
+                        {entry.team.logoInitial}
                       </span>
-                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                        <span className="font-bold text-white text-sm truncate">
-                          {player.name}
-                        </span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${getRoleBadgeClasses(
-                            player.role
-                          )}`}
-                        >
-                          {player.role}
-                        </span>
-                        {player.isOverseas && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-400 text-[10px] font-medium">
-                            <Globe className="w-2.5 h-2.5" /> OS
-                          </span>
-                        )}
-                      </div>
+                      <span className="font-bold text-white truncate">{entry.team.shortName}</span>
                     </div>
-
-                    <span className="text-xs font-mono font-bold text-green-400 tabular-nums shrink-0 ml-2">
-                      {formatMoney(player.soldPrice || player.basePrice)}
+                    <span className="font-mono font-extrabold text-amber-400 tabular-nums">
+                      {entry.ratings[activeRatingTab]}
                     </span>
-                  </div>
-                ))}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
 
-                {bestXIResult.impactPlayer && (
-                  <div className="mt-3 pt-2.5 border-t border-neutral-800">
-                    <span className="text-[10px] font-bold text-cyan-400 uppercase tracking-wider mb-1.5 flex items-center gap-1">
-                      <Flame className="w-3.5 h-3.5" /> Impact Player
-                    </span>
-                    <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-cyan-950/20 border border-cyan-800/50 text-xs">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-bold text-white text-sm">
-                          {bestXIResult.impactPlayer.name}
-                        </span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${getRoleBadgeClasses(
-                            bestXIResult.impactPlayer.role
-                          )}`}
-                        >
-                          {bestXIResult.impactPlayer.role}
-                        </span>
-                      </div>
-                      <span className="text-xs font-mono font-bold text-green-400 tabular-nums">
-                        {formatMoney(
-                          bestXIResult.impactPlayer.soldPrice ||
-                            bestXIResult.impactPlayer.basePrice
-                        )}
-                      </span>
-                    </div>
+      {/* 3. CLEAN 3-COLUMN SQUAD & INTERACTIVE BEST XI (Batting | Bowling | Suggested Best XI) */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5 items-start">
+        {/* COLUMN 1: BATTING (Wicket-Keepers & Batsmen) */}
+        <div className="bg-[#141417] border border-neutral-800 rounded-xl p-3.5 space-y-3">
+          <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-emerald-400">
+              Batting ({wicketkeepers.length + batters.length})
+            </h3>
+            <span className="text-[11px] font-mono font-bold text-emerald-400">
+              {activeEntry.ratings.batting}/100
+            </span>
+          </div>
+
+          {wicketkeepers.length === 0 && batters.length === 0 ? (
+            <p className="text-xs text-neutral-500 py-6 text-center">No batters or keepers bought yet.</p>
+          ) : (
+            <div className="space-y-3">
+              {wicketkeepers.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-400/90">
+                    WICKET-KEEPER ({wicketkeepers.length})
                   </div>
-                )}
-              </div>
-            ) : (
-              <div className="py-10 text-center text-neutral-500 text-xs space-y-1.5">
-                <Shield className="w-8 h-8 text-neutral-700 mx-auto" />
-                <p className="text-sm font-semibold text-white">No Players Purchased Yet</p>
-                <p className="text-xs text-neutral-400 max-w-xs mx-auto">
-                  Buy players in the Live Auction to build {currentTeam.shortName}&apos;s Best XI.
-                </p>
-              </div>
+                  <div className="space-y-1">{wicketkeepers.map(renderSquadPlayerRow)}</div>
+                </div>
+              )}
+
+              {batters.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-400/90">
+                    BATSMAN ({batters.length})
+                  </div>
+                  <div className="space-y-1">{batters.map(renderSquadPlayerRow)}</div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* COLUMN 2: BOWLING (All-Rounders & Bowlers) */}
+        <div className="bg-[#141417] border border-neutral-800 rounded-xl p-3.5 space-y-3">
+          <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-purple-400">
+              Bowling &amp; All-Round ({allRounders.length + bowlers.length})
+            </h3>
+            <span className="text-[11px] font-mono font-bold text-purple-400">
+              {activeEntry.ratings.bowling}/100
+            </span>
+          </div>
+
+          {allRounders.length === 0 && bowlers.length === 0 ? (
+            <p className="text-xs text-neutral-500 py-6 text-center">No bowlers or all-rounders bought yet.</p>
+          ) : (
+            <div className="space-y-3">
+              {allRounders.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-400/90">
+                    ALL-ROUNDER ({allRounders.length})
+                  </div>
+                  <div className="space-y-1">{allRounders.map(renderSquadPlayerRow)}</div>
+                </div>
+              )}
+
+              {bowlers.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-400/90">
+                    BOWLER ({bowlers.length})
+                  </div>
+                  <div className="space-y-1">{bowlers.map(renderSquadPlayerRow)}</div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* COLUMN 3: SUGGESTED BEST XI (With 1-Tap Same-Position Swap & Missing Position Hints) */}
+        <div className="bg-[#141417] border border-neutral-800 rounded-xl p-3.5 space-y-3">
+          <div className="flex items-center justify-between border-b border-neutral-800 pb-2 gap-2">
+            <div>
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                <Shield className="w-3.5 h-3.5" />
+                Best XI ({displayedXI.length}/11)
+              </h3>
+              <p className="text-[10px] text-neutral-500 mt-0.5">
+                OS: {overseasInDisplayedXI}/4 · Tap Swap for same-position options
+              </p>
+            </div>
+            {hasCustomXI && (
+              <button
+                type="button"
+                onClick={handleResetCustomXI}
+                className="px-2 py-1 rounded bg-neutral-800 hover:bg-neutral-700 text-[10px] font-bold text-amber-400 flex items-center gap-1 shrink-0"
+              >
+                <RotateCcw className="w-2.5 h-2.5" /> Auto XI
+              </button>
             )}
           </div>
 
-          {/* Right (5 cols): Bench Players + Strengths & Gaps */}
-          <div className="lg:col-span-5 space-y-4">
-            {/* Bench / Reserve Players in this Team */}
-            <div className="bg-[#141414] border border-neutral-800 rounded-xl p-4 space-y-2.5">
-              <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
-                <h4 className="text-xs font-bold text-white uppercase tracking-wider">
-                  Bench &amp; Reserves ({benchExcludingImpact.length})
-                </h4>
-                <span className="text-[10px] font-mono text-neutral-500">
-                  Total Squad: {currentTeam.playersBought.length}/{MAX_SQUAD_SIZE}
-                </span>
-              </div>
-              {benchExcludingImpact.length > 0 ? (
-                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
-                  {benchExcludingImpact.map((p) => (
+          {displayedXI.length > 0 ? (
+            <div className="space-y-1.5">
+              {displayedXI.map((player, idx) => {
+                const isSwapping = swappingSlotIdx === idx;
+                const alternatives = getSimilarAlternatives(player);
+
+                return (
+                  <div key={`${player.id}_${idx}`} className="space-y-1">
                     <div
-                      key={p.id}
-                      className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#0d0d0f] border border-neutral-800/80 text-xs"
+                      className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs ${
+                        isSwapping
+                          ? 'bg-amber-500/10 border-amber-400/60'
+                          : 'bg-[#18181c] border-neutral-800/80'
+                      }`}
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="font-semibold text-neutral-200 truncate">{p.name}</span>
+                        <span className="w-5 font-mono text-[10px] font-bold text-neutral-500 shrink-0">
+                          {idx + 1}.
+                        </span>
+                        <span className="font-bold text-white truncate">{player.name}</span>
                         <span
-                          className={`px-1.5 py-0.5 rounded text-[9px] font-medium shrink-0 ${getRoleBadgeClasses(
-                            p.role
+                          className={`px-1 py-0.5 rounded text-[9px] font-semibold shrink-0 ${getRoleBadgeClasses(
+                            player.role
                           )}`}
                         >
-                          {p.role}
+                          {player.role === 'Wicketkeeper'
+                            ? 'WK'
+                            : player.role === 'All-Rounder'
+                            ? 'AR'
+                            : player.role === 'Fast Bowler'
+                            ? 'PACE'
+                            : player.role === 'Spin Bowler'
+                            ? 'SPIN'
+                            : 'BAT'}
                         </span>
-                        {p.isOverseas && (
-                          <span className="text-[9px] px-1 rounded bg-purple-500/20 text-purple-400 shrink-0">
+                        {player.isOverseas && (
+                          <span className="text-[9px] px-1 rounded bg-purple-500/20 text-purple-400 font-bold shrink-0">
                             OS
                           </span>
                         )}
                       </div>
-                      <span className="font-mono text-[11px] text-green-400 shrink-0 ml-2">
-                        {formatMoney(p.soldPrice || p.basePrice)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-xs text-neutral-500 py-3 text-center">
-                  No extra bench players yet.
-                </p>
-              )}
-            </div>
 
-            {/* Strengths */}
-            <div className="bg-[#141414] border border-neutral-800 rounded-xl p-4">
-              <h4 className="text-xs font-bold text-emerald-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                <CheckCircle className="w-3.5 h-3.5" /> Strengths
-              </h4>
-              <ul className="space-y-1.5 text-xs text-neutral-300">
-                {bestXIResult.strengths.map((s, idx) => (
-                  <li key={idx} className="flex items-start gap-2">
-                    <span className="text-emerald-400">✓</span>
-                    <span>{s}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            {/* Gaps */}
-            <div className="bg-[#141414] border border-neutral-800 rounded-xl p-4">
-              <h4 className="text-xs font-bold text-rose-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5" /> Squad Gaps
-              </h4>
-              <ul className="space-y-1.5 text-xs text-neutral-300">
-                {bestXIResult.gaps.length > 0 ? (
-                  bestXIResult.gaps.map((g, idx) => (
-                    <li key={idx} className="flex items-start gap-2">
-                      <span className="text-rose-400">•</span>
-                      <span>{g}</span>
-                    </li>
-                  ))
-                ) : (
-                  <li className="text-emerald-400 text-xs">Balanced squad — no major gaps!</li>
-                )}
-              </ul>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* =================================================================== */}
-      {/* LOWER SECTION: ALL REMAINING TEAMS (Scores, Ratings & Bought Squads) */}
-      {/* =================================================================== */}
-      <section className="space-y-3 pt-2 border-t border-neutral-800/80">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div>
-            <h3 className="text-base font-black text-white flex items-center gap-2">
-              <Users className="w-4 h-4 text-amber-400" />
-              Remaining Teams ({otherTeamEntries.length})
-            </h3>
-            <p className="text-xs text-neutral-400 mt-0.5">
-              Compare every other franchise&apos;s ratings, purse, and players at a glance — tap any card to open its full Best XI above.
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-          {otherTeamEntries.map(({ team, result }) => {
-            const isMine = myTeam?.id === team.id;
-
-            return (
-              <div
-                key={team.id}
-                onClick={() => handleSelectTeamToInspect(team.id, true)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    handleSelectTeamToInspect(team.id, true);
-                  }
-                }}
-                className="bg-[#141414] hover:bg-[#19191d] border border-neutral-800 hover:border-amber-400/50 rounded-xl p-4 transition-all cursor-pointer flex flex-col justify-between gap-3"
-              >
-                {/* Team Card Header */}
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div
-                      className="w-9 h-9 rounded-full flex items-center justify-center font-black text-sm shrink-0 shadow-sm"
-                      style={{
-                        backgroundColor: team.primaryColor,
-                        color: team.id === 'csk' ? '#09090b' : '#ffffff',
-                      }}
-                    >
-                      {team.logoInitial}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-sm font-bold text-white truncate">
-                          {team.name}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="font-mono text-[11px] font-bold text-green-400 tabular-nums">
+                          {formatCompactCr(player.soldPrice || player.basePrice)}
                         </span>
-                        {isMine && (
-                          <span className="px-1 py-0.5 rounded bg-amber-400/20 text-amber-400 text-[8px] font-black shrink-0">
-                            YOU
-                          </span>
+                        {alternatives.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setSwappingSlotIdx(isSwapping ? null : idx)}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold flex items-center gap-0.5 transition-colors ${
+                              isSwapping
+                                ? 'bg-amber-400 text-black'
+                                : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
+                            }`}
+                            title="Swap with a similar player from your squad"
+                          >
+                            <ArrowLeftRight className="w-2.5 h-2.5" />
+                            <span>Swap</span>
+                          </button>
                         )}
                       </div>
-                      <div className="text-[11px] text-neutral-400 truncate">
-                        {team.claimedByUserName || 'Unclaimed'} ·{' '}
-                        <span className="font-mono text-green-400 font-semibold">
-                          {formatMoney(team.remainingPurse)}
-                        </span>
+                    </div>
+
+                    {/* Same-Position Similar Player Picker */}
+                    {isSwapping && (
+                      <div className="ml-5 p-2 rounded-lg bg-[#0d0d10] border border-amber-500/30 space-y-1">
+                        <div className="text-[10px] font-bold text-amber-400">
+                          Similar players in squad ({player.role}):
+                        </div>
+                        {alternatives.slice(0, 5).map((alt) => (
+                          <button
+                            key={alt.id}
+                            type="button"
+                            onClick={() => handleSwapPlayer(idx, alt.id)}
+                            className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#18181c] hover:bg-amber-400/15 border border-neutral-800 hover:border-amber-400/50 text-left text-[11px] transition-colors"
+                          >
+                            <span className="font-semibold text-white truncate">
+                              {alt.name}{' '}
+                              <span className="text-[10px] text-neutral-400 font-normal">
+                                · {alt.role}
+                                {alt.isOverseas ? ' · OS' : ''}
+                              </span>
+                            </span>
+                            <span className="font-mono text-[10px] text-amber-400 shrink-0">
+                              Pick
+                            </span>
+                          </button>
+                        ))}
                       </div>
-                    </div>
+                    )}
                   </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="py-6 text-center text-xs text-neutral-500">
+              Buy players in the auction to auto-build {currentTeam.shortName}&apos;s Best XI.
+            </div>
+          )}
 
-                  <div className="text-right shrink-0">
-                    <div className="text-lg font-mono font-black text-amber-400 leading-none tabular-nums">
-                      {result.ratings.overall}
-                    </div>
-                    <div className="text-[9px] text-neutral-500 uppercase font-bold mt-0.5">
-                      XI Score
-                    </div>
-                  </div>
-                </div>
-
-                {/* Compact Rating Breakdown Strip */}
-                <div className="grid grid-cols-4 gap-1.5 text-center">
-                  <div className="bg-[#0d0d0f] border border-neutral-800/80 rounded-lg py-1 px-1">
-                    <div className="text-[9px] text-neutral-500 uppercase">Bat</div>
-                    <div className="text-xs font-mono font-bold text-emerald-400 tabular-nums">
-                      {result.ratings.battingDepth}
-                    </div>
-                  </div>
-                  <div className="bg-[#0d0d0f] border border-neutral-800/80 rounded-lg py-1 px-1">
-                    <div className="text-[9px] text-neutral-500 uppercase">Bowl</div>
-                    <div className="text-xs font-mono font-bold text-purple-400 tabular-nums">
-                      {result.ratings.bowlingVariety}
-                    </div>
-                  </div>
-                  <div className="bg-[#0d0d0f] border border-neutral-800/80 rounded-lg py-1 px-1">
-                    <div className="text-[9px] text-neutral-500 uppercase">PP</div>
-                    <div className="text-xs font-mono font-bold text-cyan-400 tabular-nums">
-                      {result.ratings.powerplay}
-                    </div>
-                  </div>
-                  <div className="bg-[#0d0d0f] border border-neutral-800/80 rounded-lg py-1 px-1">
-                    <div className="text-[9px] text-neutral-500 uppercase">Death</div>
-                    <div className="text-xs font-mono font-bold text-rose-400 tabular-nums">
-                      {result.ratings.deathOvers}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Bought Players Preview (Name & Price only — NO stats/OVR) */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[10px] text-neutral-500 font-mono">
-                    <span>
-                      Squad {team.playersBought.length}/{MAX_SQUAD_SIZE} (Min {MIN_SQUAD_SIZE})
-                    </span>
-                    <span className="text-purple-400">
-                      OS {team.overseasCount}/{MAX_OVERSEAS}
-                    </span>
-                  </div>
-
-                  {team.playersBought.length > 0 ? (
-                    <div className="flex flex-wrap gap-1">
-                      {team.playersBought.slice(0, 6).map((p) => (
-                        <span
-                          key={p.id}
-                          className="px-1.5 py-0.5 rounded bg-neutral-900 border border-neutral-800 text-[10px] text-neutral-200 truncate max-w-[130px]"
-                        >
-                          {p.name}
-                        </span>
-                      ))}
-                      {team.playersBought.length > 6 && (
-                        <span className="px-1.5 py-0.5 rounded bg-neutral-800 text-[10px] text-amber-400 font-semibold">
-                          +{team.playersBought.length - 6} more
-                        </span>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="text-[11px] text-neutral-500 italic">No players purchased yet</p>
-                  )}
-                </div>
-
-                <div className="pt-2 border-t border-neutral-800/70 flex items-center justify-end">
-                  <span className="text-[11px] font-bold text-amber-400 flex items-center gap-1">
-                    View Full XI &amp; Squad <ArrowUpRight className="w-3 h-3" />
-                  </span>
-                </div>
+          {/* Suggested Positions to Add to Complete Best XI */}
+          {suggestedAdditions.length > 0 && (
+            <div className="pt-2.5 border-t border-neutral-800 space-y-1.5">
+              <div className="text-[10px] font-extrabold uppercase tracking-wider text-cyan-400 flex items-center gap-1">
+                <PlusCircle className="w-3 h-3" /> Suggested Positions to Add
               </div>
-            );
-          })}
+              <div className="flex flex-wrap gap-1.5">
+                {suggestedAdditions.map((tip, i) => (
+                  <span
+                    key={i}
+                    className="px-2 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/25 text-[11px] font-semibold text-cyan-300"
+                  >
+                    {tip}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
-      </section>
+      </div>
     </div>
   );
 };

@@ -241,51 +241,45 @@ export const PlayersListModal: React.FC<PlayersListModalProps> = ({
                       </button>
                     </div>
 
-                    <div className={`space-y-1.5 ${isSkipped ? 'opacity-50' : ''}`}>
+                    <div className={`space-y-1 ${isSkipped ? 'opacity-50' : ''}`}>
                       {setPlayers.map((p) => (
                         <div
                           key={p.id}
-                          className={`flex items-center gap-3 p-2.5 rounded-xl bg-neutral-800/50 border ${
+                          className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-neutral-800/50 border text-xs ${
                             p.status === 'bidding'
-                              ? 'border-amber-500/50 bg-amber-500/5'
-                              : 'border-neutral-700/50'
+                              ? 'border-amber-500/50 bg-amber-500/10'
+                              : 'border-neutral-800'
                           }`}
                         >
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <p className="font-semibold text-sm truncate text-white">{p.name}</p>
-                              {p.status === 'bidding' && (
-                                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 text-[9px] font-bold">
-                                  ON STAGE
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                              <span className={`px-1.5 py-0.5 ${getRoleBadgeClasses(p.role)} text-[10px] font-medium rounded`}>
-                                {p.role}
+                          <div className="flex items-center gap-1.5 min-w-0 truncate">
+                            <span className="font-bold text-white truncate">{p.name}</span>
+                            <span className="text-neutral-600 shrink-0">·</span>
+                            <span className={`px-1.5 py-0.5 ${getRoleBadgeClasses(p.role)} text-[10px] font-semibold rounded shrink-0`}>
+                              {p.role}
+                            </span>
+                            {p.isOverseas && (
+                              <span className="inline-flex items-center gap-0.5 px-1 py-0.5 bg-purple-500/20 text-purple-400 text-[9px] font-bold rounded shrink-0">
+                                <Globe className="w-2.5 h-2.5" /> OS
                               </span>
-                              {p.isOverseas && (
-                                <span className="flex items-center gap-0.5 px-1.5 py-0.5 bg-purple-500/20 text-purple-400 text-[10px] font-medium rounded">
-                                  <Globe className="w-2.5 h-2.5" /> OS
-                                </span>
-                              )}
-                            </div>
+                            )}
+                            {p.status === 'bidding' && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 text-[9px] font-bold shrink-0">
+                                LIVE
+                              </span>
+                            )}
                           </div>
 
-                          <div className="text-right shrink-0 flex items-center gap-2">
-                            <div>
-                              <p className="text-xs font-mono font-bold text-white tabular-nums">
-                                {formatMoney(p.basePrice)}
-                              </p>
-                              <p className="text-[10px] text-neutral-500">Base</p>
-                            </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-xs font-mono font-bold text-amber-400 tabular-nums">
+                              {formatMoney(p.basePrice)}
+                            </span>
                             {p.status === 'upcoming' && onSelectNextPlayer && (
                               <button
                                 onClick={() => {
                                   onSelectNextPlayer(p.id);
                                   onClose();
                                 }}
-                                className="px-2 py-1 bg-neutral-700 hover:bg-amber-500 hover:text-black text-neutral-200 text-[10px] font-semibold rounded transition-colors"
+                                className="px-2 py-0.5 bg-neutral-700 hover:bg-amber-500 hover:text-black text-neutral-200 text-[10px] font-semibold rounded transition-colors"
                               >
                                 Next
                               </button>

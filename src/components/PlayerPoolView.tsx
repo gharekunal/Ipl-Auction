@@ -283,34 +283,32 @@ export const PlayerPoolView: React.FC<PlayerPoolViewProps> = ({
 
                   return (
                     <tr key={player.id} className="hover:bg-neutral-800/35 transition-colors">
-                      <td className="py-2.5 px-3.5">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-white text-sm">{player.name}</span>
-                          <span className={`px-1.5 py-0.5 ${getRoleBadgeClasses(player.role)} text-[10px] font-medium rounded`}>
+                      <td className="py-2 px-3">
+                        <div className="flex items-center gap-1.5 whitespace-nowrap overflow-hidden">
+                          <span className="font-bold text-white text-xs sm:text-sm truncate">{player.name}</span>
+                          <span className="text-neutral-600">·</span>
+                          <span className={`px-1.5 py-0.5 ${getRoleBadgeClasses(player.role)} text-[10px] font-semibold rounded shrink-0`}>
                             {player.role}
                           </span>
                           {player.isOverseas && (
                             <span
                               title="Overseas Player"
-                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-purple-500/20 text-purple-400 text-[10px] font-medium rounded"
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-purple-500/20 text-purple-400 text-[10px] font-bold rounded shrink-0"
                             >
                               <Globe className="w-2.5 h-2.5" /> OS
                             </span>
                           )}
-                        </div>
-                        <div className="text-[11px] text-neutral-500 mt-0.5">
-                          {player.country} · {player.auctionSet}
+                          <span className="hidden md:inline text-[11px] text-neutral-500 truncate">
+                            · {player.auctionSet}
+                          </span>
                         </div>
                       </td>
 
-                      <td className="py-2.5 px-3.5 text-right font-mono tabular-nums">
+                      <td className="py-2 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                         {player.status === 'sold' && player.soldPrice ? (
-                          <div>
-                            <div className="font-bold text-green-400">{formatMoney(player.soldPrice)}</div>
-                            <div className="text-[10px] text-neutral-500">Base {formatMoney(player.basePrice)}</div>
-                          </div>
+                          <span className="font-bold text-green-400">{formatMoney(player.soldPrice)}</span>
                         ) : (
-                          <span className="font-semibold text-white">{formatMoney(player.basePrice)}</span>
+                          <span className="font-semibold text-amber-400">{formatMoney(player.basePrice)}</span>
                         )}
                       </td>
 

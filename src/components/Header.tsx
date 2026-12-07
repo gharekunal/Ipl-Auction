@@ -9,13 +9,9 @@ import {
   Trophy,
   ListOrdered,
   Gavel,
-  Settings,
-  Pause,
-  Play,
 } from 'lucide-react';
 import { Team, RoomUser, RoomState } from '../types/auction';
 import { auctionAudio } from '../utils/audio';
-import { PWAInstallButton } from './PWAInstallButton';
 
 export type AppTab = 'auction' | 'queue' | 'trade' | 'squad' | 'results';
 
@@ -42,13 +38,9 @@ export const Header: React.FC<HeaderProps> = ({
   roomId,
   status,
   myTeam,
-  userName,
-  isHost,
   pendingTradesForMe,
   isCompleted,
   onOpenTeamSelect,
-  onOpenSettings,
-  onPauseAuction,
   isConnected,
 }) => {
   const [soundOn, setSoundOn] = useState(true);
@@ -68,29 +60,28 @@ export const Header: React.FC<HeaderProps> = ({
     });
   };
 
-  const isLiveOrPaused = status === 'bidding' || status === 'paused';
-
   return (
     <header className="sticky top-0 z-40 bg-[#0b0b0c]/95 backdrop-blur-xl border-b border-neutral-800/90 shrink-0">
       <div className="max-w-7xl mx-auto px-3 sm:px-4 h-12 flex items-center justify-between gap-2">
-        {/* Left: PlayAuctionGame Back/Room Button + Room Code */}
+        {/* Left: Back + Room Code */}
         <div className="flex items-center gap-2 min-w-0">
           <button
+            type="button"
             onClick={onOpenTeamSelect}
-            className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800/80 transition-colors shrink-0"
-            title="Switch Room / Setup Profile"
+            className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800/80 transition-colors shrink-0 touch-manipulation"
+            title="Switch Room / Team"
             aria-label="Room Setup"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
 
           <button
+            type="button"
             onClick={copyRoomInvite}
-            className="flex items-center gap-1.5 px-2.5 py-1 bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 rounded-lg text-xs text-neutral-300 transition-colors whitespace-nowrap shrink-0"
+            className="flex items-center gap-1.5 px-2.5 py-1 bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 rounded-lg text-xs text-neutral-300 transition-colors whitespace-nowrap shrink-0 touch-manipulation"
             title="Copy Room Invite Link"
           >
             <span className={`w-1.5 h-1.5 rounded-full ${isConnected ? 'bg-green-400' : 'bg-red-500'}`} />
-            <span className="text-neutral-400 hidden sm:inline">Room:</span>
             <span className="font-mono font-extrabold text-amber-400 tracking-wider">{roomId}</span>
             {copied ? (
               <Check className="w-3 h-3 text-green-400" />
@@ -100,17 +91,18 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
 
           {status === 'paused' && (
-            <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[10px] font-black text-amber-400 uppercase tracking-wider shrink-0">
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[10px] font-black text-amber-400 uppercase tracking-wider shrink-0">
               PAUSED
             </span>
           )}
         </div>
 
-        {/* Center: Desktop Segmented Nav */}
-        <nav className="hidden md:flex items-center gap-1 bg-neutral-950 border border-neutral-800/90 p-0.5 rounded-lg">
+        {/* Center: Spacious Desktop Nav */}
+        <nav className="hidden md:flex items-center gap-1 bg-neutral-950 border border-neutral-800/90 p-1 rounded-xl">
           <button
+            type="button"
             onClick={() => setActiveTab('auction')}
-            className={`px-3 py-1 rounded-md text-xs font-semibold transition-all whitespace-nowrap ${
+            className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
               activeTab === 'auction'
                 ? 'bg-amber-400/20 text-amber-400'
                 : 'text-neutral-400 hover:text-white'
@@ -119,24 +111,26 @@ export const Header: React.FC<HeaderProps> = ({
             Auction
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('queue')}
-            className={`px-3 py-1 rounded-md text-xs font-semibold transition-all whitespace-nowrap ${
+            className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
               activeTab === 'queue'
                 ? 'bg-amber-400/20 text-amber-400'
                 : 'text-neutral-400 hover:text-white'
             }`}
           >
-            Sets & Queue
+            Sets
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('trade')}
-            className={`px-3 py-1 rounded-md text-xs font-semibold transition-all whitespace-nowrap flex items-center gap-1.5 ${
+            className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors whitespace-nowrap flex items-center gap-1.5 ${
               activeTab === 'trade'
                 ? 'bg-amber-400/20 text-amber-400'
                 : 'text-neutral-400 hover:text-white'
             }`}
           >
-            <span>1-Time Trade</span>
+            <span>Trade</span>
             {pendingTradesForMe > 0 && (
               <span className="text-[10px] font-black bg-amber-400 text-black px-1 rounded">
                 {pendingTradesForMe}
@@ -144,19 +138,21 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('squad')}
-            className={`px-3 py-1 rounded-md text-xs font-semibold transition-all whitespace-nowrap ${
+            className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
               activeTab === 'squad'
                 ? 'bg-amber-400/20 text-amber-400'
                 : 'text-neutral-400 hover:text-white'
             }`}
           >
-            Squads & XI
+            Squads
           </button>
           {isCompleted && (
             <button
+              type="button"
               onClick={() => setActiveTab('results')}
-              className={`px-3 py-1 rounded-md text-xs font-bold transition-all whitespace-nowrap ${
+              className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
                 activeTab === 'results'
                   ? 'bg-green-500/20 text-green-400'
                   : 'text-green-400/80 hover:text-green-300'
@@ -167,75 +163,37 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </nav>
 
-        {/* Right: Host Quick Pause, Install App, Settings, Audio, Active Franchise Badge */}
+        {/* Right: Minimal Uncluttered Controls (Sound + Active Team Purse Pill) */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <PWAInstallButton />
-
-          {isLiveOrPaused && isHost && onPauseAuction && (
-            <button
-              onClick={onPauseAuction}
-              className={`px-2 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-colors shrink-0 ${
-                status === 'paused'
-                  ? 'bg-green-500 hover:bg-green-400 text-black'
-                  : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 border border-amber-500/40'
-              }`}
-              title={status === 'paused' ? 'Resume Auction (Host)' : 'Pause Auction (Host)'}
-            >
-              {status === 'paused' ? (
-                <>
-                  <Play className="w-3 h-3 fill-current" />
-                  <span className="hidden sm:inline">Resume</span>
-                </>
-              ) : (
-                <>
-                  <Pause className="w-3 h-3" />
-                  <span className="hidden sm:inline">Pause</span>
-                </>
-              )}
-            </button>
-          )}
-
-          {onOpenSettings && (
-            <button
-              onClick={onOpenSettings}
-              aria-label="Room Settings"
-              className="p-1.5 text-neutral-300 hover:text-amber-400 bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 rounded-lg transition-colors shrink-0"
-              title="Room Settings (Purse Budget & Bid Timer)"
-            >
-              <Settings className="w-3.5 h-3.5" />
-            </button>
-          )}
-
           <button
+            type="button"
             onClick={toggleSound}
             aria-label="Toggle Sound Effects"
-            className="p-1.5 text-neutral-400 hover:text-white bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 rounded-lg transition-colors shrink-0"
+            className="p-1.5 text-neutral-400 hover:text-white bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 rounded-lg transition-colors shrink-0 touch-manipulation"
             title={soundOn ? 'Mute Sound' : 'Unmute Sound'}
           >
             {soundOn ? (
-              <Volume2 className="w-3.5 h-3.5 text-amber-400" />
+              <Volume2 className="w-4 h-4 text-amber-400" />
             ) : (
-              <VolumeX className="w-3.5 h-3.5 text-neutral-500" />
+              <VolumeX className="w-4 h-4 text-neutral-500" />
             )}
           </button>
 
           <button
+            type="button"
             onClick={onOpenTeamSelect}
-            className="px-2 py-1 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 border bg-neutral-900 hover:bg-neutral-800 border-neutral-800"
+            className="px-2.5 py-1 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 border bg-neutral-900 hover:bg-neutral-800 border-neutral-800 touch-manipulation"
           >
             {myTeam ? (
               <>
                 <span
-                  className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black text-white shrink-0 shadow-sm"
+                  className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black shrink-0"
                   style={{
                     backgroundColor: myTeam.primaryColor,
                     color: myTeam.id === 'csk' ? '#09090b' : '#ffffff',
                   }}
                 >
                   {myTeam.logoInitial}
-                </span>
-                <span className="hidden lg:inline text-white font-semibold max-w-[90px] truncate">
-                  {userName}
                 </span>
                 <span className="font-mono font-bold tabular-nums text-green-400">
                   ₹{(myTeam.remainingPurse / 100).toFixed(1)}Cr
@@ -248,28 +206,31 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* Mobile Compact Navigation Row */}
-      <div className="md:hidden flex items-center justify-around border-t border-neutral-800/80 px-2 py-1 bg-[#09090b]">
+      {/* Mobile Clean 4-Tab Sub-Navigation */}
+      <div className="md:hidden grid grid-cols-4 border-t border-neutral-800/80 px-1 py-1 bg-[#09090b]">
         <button
+          type="button"
           onClick={() => setActiveTab('auction')}
-          className={`flex items-center gap-1 px-2 py-1 text-[11px] font-semibold ${
-            activeTab === 'auction' ? 'text-amber-400' : 'text-neutral-400'
+          className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-bold touch-manipulation ${
+            activeTab === 'auction' ? 'text-amber-400 bg-amber-400/10' : 'text-neutral-400'
           }`}
         >
           <Gavel className="w-3.5 h-3.5" /> Auction
         </button>
         <button
+          type="button"
           onClick={() => setActiveTab('queue')}
-          className={`flex items-center gap-1 px-2 py-1 text-[11px] font-semibold ${
-            activeTab === 'queue' ? 'text-amber-400' : 'text-neutral-400'
+          className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-bold touch-manipulation ${
+            activeTab === 'queue' ? 'text-amber-400 bg-amber-400/10' : 'text-neutral-400'
           }`}
         >
           <ListOrdered className="w-3.5 h-3.5" /> Sets
         </button>
         <button
+          type="button"
           onClick={() => setActiveTab('trade')}
-          className={`flex items-center gap-1 px-2 py-1 text-[11px] font-semibold ${
-            activeTab === 'trade' ? 'text-amber-400' : 'text-neutral-400'
+          className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-bold touch-manipulation ${
+            activeTab === 'trade' ? 'text-amber-400 bg-amber-400/10' : 'text-neutral-400'
           }`}
         >
           <ArrowLeftRight className="w-3.5 h-3.5" /> Trade
@@ -278,23 +239,14 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </button>
         <button
+          type="button"
           onClick={() => setActiveTab('squad')}
-          className={`flex items-center gap-1 px-2 py-1 text-[11px] font-semibold ${
-            activeTab === 'squad' ? 'text-amber-400' : 'text-neutral-400'
+          className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-bold touch-manipulation ${
+            activeTab === 'squad' ? 'text-amber-400 bg-amber-400/10' : 'text-neutral-400'
           }`}
         >
           <Trophy className="w-3.5 h-3.5" /> Squads
         </button>
-        {isCompleted && (
-          <button
-            onClick={() => setActiveTab('results')}
-            className={`px-2 py-1 text-[11px] font-bold ${
-              activeTab === 'results' ? 'text-green-400' : 'text-green-400/70'
-            }`}
-          >
-            Results
-          </button>
-        )}
       </div>
     </header>
   );

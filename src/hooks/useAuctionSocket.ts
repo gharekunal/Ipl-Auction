@@ -141,6 +141,48 @@ export function useAuctionSocket({
           return;
         }
 
+        // Ultra-fast O(1) delta update when any player taps BID (zero lag for 6+ simultaneous phones!)
+        if (type === 'bid_delta' && typeof data.currentBid === 'number') {
+          auctionAudio.playPaddleRaise();
+          prevCountdownRef.current = data.countdown ?? prevCountdownRef.current;
+          prevHammerStageRef.current = data.hammerStage ?? 'bidding';
+
+          setRoomState((prev) => {
+            if (!prev) return prev;
+            const incomingMsg: ChatMessage | undefined = data.chatMessage;
+            const nextChat =
+              incomingMsg && !prev.chatMessages?.some((m) => m.id === incomingMsg.id)
+                ? [...(prev.chatMessages || []).slice(-149), incomingMsg]
+                : prev.chatMessages;
+
+            return {
+              ...prev,
+              currentBid: data.currentBid,
+              currentBidderTeamId: data.currentBidderTeamId,
+              currentBidderTeamName: data.currentBidderTeamName,
+              currentBidderUserId: data.currentBidderUserId,
+              countdown: data.countdown ?? prev.countdown,
+              hammerStage: data.hammerStage ?? prev.hammerStage,
+              passPlayerVotes: Array.isArray(data.passPlayerVotes)
+                ? data.passPlayerVotes
+                : prev.passPlayerVotes,
+              biddingHistory: data.bid
+                ? [...prev.biddingHistory.slice(-24), data.bid]
+                : prev.biddingHistory,
+              chatMessages: nextChat,
+            };
+          });
+
+          if (data.chatMessage) {
+            const incoming: ChatMessage = data.chatMessage;
+            setChatMessages((prev) => {
+              if (prev.some((m) => m.id === incoming.id)) return prev;
+              return [...prev.slice(-149), incoming];
+            });
+          }
+          return;
+        }
+
         // Lightweight delta chat broadcast (idempotent by id)
         if (type === 'chat_broadcast' && data.message) {
           const incoming: ChatMessage = data.message;

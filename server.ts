@@ -79,6 +79,32 @@ function calculateNextBid(currentBid: number): number {
   return currentBid + 25;                            // +25L above ₹5 Cr
 }
 
+function shufflePlayersWithinSets(rawPlayers: Player[]): Player[] {
+  const grouped = new Map<string, Player[]>();
+  const setOrder: string[] = [];
+  for (const player of rawPlayers) {
+    let bucket = grouped.get(player.auctionSet);
+    if (!bucket) {
+      bucket = [];
+      grouped.set(player.auctionSet, bucket);
+      setOrder.push(player.auctionSet);
+    }
+    bucket.push(player);
+  }
+
+  const shuffled: Player[] = [];
+  for (const setName of setOrder) {
+    const bucket = grouped.get(setName)!;
+    // Fisher-Yates shuffle within each set so players never appear in the same fixed sequence
+    for (let i = bucket.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [bucket[i], bucket[j]] = [bucket[j], bucket[i]];
+    }
+    shuffled.push(...bucket);
+  }
+  return shuffled;
+}
+
 function createNewRoomState(
   roomId: string,
   hostUserId: string = '',
@@ -91,7 +117,9 @@ function createNewRoomState(
     totalPurse: startingPurse,
     remainingPurse: startingPurse,
   }));
-  const players: Player[] = JSON.parse(JSON.stringify(INITIAL_PLAYERS));
+  const players: Player[] = shufflePlayersWithinSets(
+    JSON.parse(JSON.stringify(INITIAL_PLAYERS)) as Player[]
+  );
 
   return {
     roomId,
@@ -337,7 +365,7 @@ function placeBid(room: InternalRoom, teamId: string, userId: string, userName: 
   // Remove bidder from pass votes if they previously passed
   state.passPlayerVotes = state.passPlayerVotes.filter(id => id !== teamId);
 
-  appendChatMessage(room, {
+  const bidChatMsg = appendChatMessage(room, {
     kind: 'bid_placed',
     userId,
     userName,
@@ -353,9 +381,18 @@ function placeBid(room: InternalRoom, teamId: string, userId: string, userName: 
     },
   });
 
-  broadcastRoomState(room, 'bid_placed', {
+  // Ultra-lightweight ~350-byte delta broadcast (avoids re-sending 600 players on every bid click!)
+  broadcastDelta(room, {
+    type: 'bid_delta',
+    currentBid: state.currentBid,
+    currentBidderTeamId: state.currentBidderTeamId,
+    currentBidderTeamName: state.currentBidderTeamName,
+    currentBidderUserId: state.currentBidderUserId,
+    countdown: state.countdown,
+    hammerStage: state.hammerStage,
+    passPlayerVotes: state.passPlayerVotes,
     bid: newBid,
-    nextMinBid: calculateNextBid(bidAmount),
+    chatMessage: bidChatMsg,
   });
 
   return true;
