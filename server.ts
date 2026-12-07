@@ -29,7 +29,17 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const server = createServer(app);
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ server, path: '/ws' });
+
+// Keep WebSocket connections alive behind Cloud Run & mobile proxies
+const wsHeartbeatInterval = setInterval(() => {
+  wss.clients.forEach((client) => {
+    if (client.readyState === WebSocket.OPEN) {
+      client.ping();
+    }
+  });
+}, 25000);
+wss.on('close', () => clearInterval(wsHeartbeatInterval));
 
 const PORT = process.env.PORT || 3000;
 
@@ -961,6 +971,22 @@ wss.on('connection', (ws: WebSocket) => {
           const isHost = room.state.connectedUsers.length === 0 || !room.state.hostUserId || room.state.hostUserId === userId;
           if (isHost) {
             room.state.hostUserId = userId;
+            // Apply initial host settings when creating/opening a fresh lobby room
+            if (room.state.status === 'lobby' && room.state.connectedUsers.length === 0) {
+              if (typeof data.bidTimerSeconds === 'number') {
+                const clampedTimer = Math.max(5, Math.min(30, Math.round(data.bidTimerSeconds)));
+                room.state.bidTimerSeconds = clampedTimer;
+                room.state.countdown = clampedTimer;
+              }
+              if (typeof data.startingPurse === 'number') {
+                const clampedPurse = Math.max(5000, Math.min(25000, Math.round(data.startingPurse)));
+                room.state.startingPurse = clampedPurse;
+                for (const t of room.state.teams) {
+                  t.totalPurse = clampedPurse;
+                  t.remainingPurse = clampedPurse;
+                }
+              }
+            }
           }
 
           let existingUser = room.state.connectedUsers.find(u => u.userId === userId);

@@ -4,10 +4,12 @@ import { ChatMessage, HammerStage, RoomState } from '../types/auction';
 import { auctionAudio } from '../utils/audio';
 
 interface UseAuctionSocketProps {
-  roomId: string;
+  roomId: string | null;
+  enabled: boolean;
   userId: string;
   userName: string;
   teamId: string | null;
+  initialSettings?: { bidTimerSeconds?: number; startingPurse?: number } | null;
 }
 
 export interface ToastNotice {
@@ -16,9 +18,17 @@ export interface ToastNotice {
   type: 'info' | 'sold' | 'bid' | 'unsold' | 'trade' | 'error';
 }
 
-export function useAuctionSocket({ roomId, userId, userName, teamId }: UseAuctionSocketProps) {
+export function useAuctionSocket({
+  roomId,
+  enabled,
+  userId,
+  userName,
+  teamId,
+  initialSettings,
+}: UseAuctionSocketProps) {
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [isConnected, setIsConnected] = useState<boolean>(false);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
   const [lastNotification, setLastNotification] = useState<ToastNotice | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
 
@@ -28,11 +38,13 @@ export function useAuctionSocket({ roomId, userId, userName, teamId }: UseAuctio
   const prevHammerStageRef = useRef<HammerStage>('bidding');
   const prevCountdownRef = useRef<number>(10);
 
-  // Refs keep latest userName & teamId without tearing down the WebSocket connection
+  // Refs keep latest values without tearing down the WebSocket connection
   const userNameRef = useRef<string>(userName);
   const teamIdRef = useRef<string | null>(teamId);
+  const initialSettingsRef = useRef(initialSettings);
   userNameRef.current = userName;
   teamIdRef.current = teamId;
+  initialSettingsRef.current = initialSettings;
 
   const showToast = useCallback((message: string, type: ToastNotice['type']) => {
     setLastNotification({ id: `${Date.now()}`, message, type });
@@ -42,17 +54,48 @@ export function useAuctionSocket({ roomId, userId, userName, teamId }: UseAuctio
     }, 4500);
   }, []);
 
+  // Immediate HTTP bootstrap so the room renders right away even while WebSocket handshakes
+  useEffect(() => {
+    if (!enabled || !roomId) {
+      setRoomState(null);
+      setChatMessages([]);
+      setIsConnected(false);
+      setConnectionError(null);
+      return;
+    }
+
+    let cancelled = false;
+    fetch(`/api/rooms/${encodeURIComponent(roomId)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: RoomState | null) => {
+        if (!cancelled && data && data.roomId) {
+          setRoomState((prev) => prev || data);
+          if (Array.isArray(data.chatMessages)) {
+            setChatMessages((prev) => (prev.length > 0 ? prev : data.chatMessages));
+          }
+        }
+      })
+      .catch(() => {
+        // WebSocket connect handles errors/retries
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, roomId]);
+
   const connect = useCallback(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !enabled || !roomId) return;
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}`;
+    const wsUrl = `${protocol}//${window.location.host}/ws`;
 
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
     ws.onopen = () => {
       setIsConnected(true);
+      setConnectionError(null);
       ws.send(
         JSON.stringify({
           type: 'join_room',
@@ -60,6 +103,7 @@ export function useAuctionSocket({ roomId, userId, userName, teamId }: UseAuctio
           userId,
           userName: userNameRef.current,
           teamId: teamIdRef.current,
+          ...(initialSettingsRef.current || {}),
         })
       );
     };
@@ -166,7 +210,7 @@ export function useAuctionSocket({ roomId, userId, userName, teamId }: UseAuctio
             showToast(data.reason, 'info');
           } else if (type === 'final_evaluation_ready') {
             auctionAudio.playSoldFanfare();
-            showToast('AI Squad Grading Complete! View the Best Squad Leaderboard.', 'sold');
+            showToast('Final Squad Standings Ready!', 'sold');
           } else if (type === 'auction_paused') {
             showToast('Auction paused by host.', 'info');
           } else if (type === 'auction_resumed') {
@@ -191,11 +235,13 @@ export function useAuctionSocket({ roomId, userId, userName, teamId }: UseAuctio
     };
 
     ws.onerror = () => {
+      setConnectionError('Reconnecting to live auction server...');
       ws.close();
     };
-  }, [roomId, userId, showToast]);
+  }, [enabled, roomId, userId, showToast]);
 
   useEffect(() => {
+    if (!enabled || !roomId) return;
     connect();
     return () => {
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
@@ -205,11 +251,11 @@ export function useAuctionSocket({ roomId, userId, userName, teamId }: UseAuctio
         wsRef.current.close();
       }
     };
-  }, [connect]);
+  }, [connect, enabled, roomId]);
 
   const send = useCallback(
     (payload: Record<string, unknown>) => {
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      if (roomId && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({ roomId, userId, ...payload }));
       }
     },
@@ -234,7 +280,7 @@ export function useAuctionSocket({ roomId, userId, userName, teamId }: UseAuctio
   const voteSkipSet = useCallback(() => send({ type: 'vote_skip_set', teamId: teamIdRef.current }), [send]);
   const toggleSkipQueueSet = useCallback((setName: string) => send({ type: 'toggle_skip_queue_set', setName }), [send]);
   const selectNextPlayer = useCallback((playerId: string) => send({ type: 'select_next_player', playerId }), [send]);
-  const toggleBot = useCallback((enabled: boolean) => send({ type: 'toggle_bot', enabled }), [send]);
+  const toggleBot = useCallback((enabledFlag: boolean) => send({ type: 'toggle_bot', enabled: enabledFlag }), [send]);
   const updateRoomSettings = useCallback(
     (settings: { bidTimerSeconds?: number; startingPurse?: number }) =>
       send({ type: 'update_room_settings', ...settings }),
@@ -281,6 +327,7 @@ export function useAuctionSocket({ roomId, userId, userName, teamId }: UseAuctio
   return {
     roomState,
     isConnected,
+    connectionError,
     lastNotification,
     chatMessages,
     placeBid,

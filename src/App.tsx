@@ -12,11 +12,12 @@ import { BestXIView } from './components/BestXIView';
 import { FinalAIEvaluationView } from './components/FinalAIEvaluationView';
 import { RoomModal } from './components/RoomModal';
 import { RoomSettingsPanel } from './components/RoomSettingsPanel';
+import { LandingWizard } from './components/LandingWizard';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { useAuctionSocket } from './hooks/useAuctionSocket';
 import { Gavel, ArrowLeftRight, Check, X, Settings } from 'lucide-react';
 
-function getInitialRoomId(): string {
+function getRoomIdFromUrl(): string | null {
   if (typeof window !== 'undefined') {
     const pathMatch = window.location.pathname.match(/^\/room\/([A-Za-z0-9_-]+)/i);
     if (pathMatch && pathMatch[1]) {
@@ -26,11 +27,63 @@ function getInitialRoomId(): string {
     const urlRoom = params.get('room');
     if (urlRoom) return urlRoom.toUpperCase();
   }
-  return 'ESZGY5';
+  return null;
+}
+
+function hasJoinedRoomInSession(code: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return sessionStorage.getItem(`ipl_joined_room_${code.toUpperCase()}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markRoomJoinedInSession(code: string) {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.setItem(`ipl_joined_room_${code.toUpperCase()}`, '1');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function getLastPlayedRoom(): { roomId: string; teamId: string } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem('ipl_auction_last_room');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.roomId && parsed?.teamId) return parsed;
+  } catch {
+    // Ignore parse errors
+  }
+  return null;
 }
 
 export default function App() {
-  const [roomId, setRoomId] = useState<string>(getInitialRoomId);
+  const initialUrlRoom = useMemo(() => getRoomIdFromUrl(), []);
+
+  // Active room inside the dashboard (null while on LandingWizard or Invite Join screen)
+  const [roomId, setRoomId] = useState<string | null>(() => {
+    if (initialUrlRoom && hasJoinedRoomInSession(initialUrlRoom)) {
+      return initialUrlRoom;
+    }
+    return null;
+  });
+
+  // When a friend opens a WhatsApp invite link (/room/CODE), show the direct team-pick + join screen first
+  const [pendingInviteRoomId, setPendingInviteRoomId] = useState<string | null>(() => {
+    if (initialUrlRoom && !hasJoinedRoomInSession(initialUrlRoom)) {
+      return initialUrlRoom;
+    }
+    return null;
+  });
+
+  const [initialHostSettings, setInitialHostSettings] = useState<{
+    bidTimerSeconds: number;
+    startingPurse: number;
+  } | null>(null);
 
   const [userId] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -48,7 +101,7 @@ export default function App() {
       const stored = localStorage.getItem('ipl_auction_user_name');
       if (stored) return stored;
     }
-    return `Manager ${Math.floor(100 + Math.random() * 900)}`;
+    return '';
   });
 
   const [myTeamId, setMyTeamId] = useState<string | null>(() => {
@@ -57,6 +110,10 @@ export default function App() {
     }
     return 'csk';
   });
+
+  const [lastPlayedRoom, setLastPlayedRoom] = useState<{ roomId: string; teamId: string } | null>(
+    getLastPlayedRoom
+  );
 
   const [activeTab, setActiveTab] = useState<AppTab>('auction');
   const [inspectedTeamId, setInspectedTeamId] = useState<string | null>(null);
@@ -67,6 +124,7 @@ export default function App() {
   const {
     roomState,
     isConnected,
+    connectionError,
     lastNotification,
     chatMessages,
     placeBid,
@@ -92,12 +150,33 @@ export default function App() {
     sendChatMessage,
   } = useAuctionSocket({
     roomId,
+    enabled: Boolean(roomId),
     userId,
-    userName,
+    userName: userName || `Manager-${userId.slice(-4)}`,
     teamId: myTeamId,
+    initialSettings: initialHostSettings,
   });
 
-  // Automatically switch everyone to AI Best Squad Verdict screen when auction completes
+  // Handle browser Back/Forward navigation smoothly
+  useEffect(() => {
+    const onPopState = () => {
+      const urlCode = getRoomIdFromUrl();
+      if (!urlCode) {
+        setRoomId(null);
+        setPendingInviteRoomId(null);
+      } else if (hasJoinedRoomInSession(urlCode)) {
+        setPendingInviteRoomId(null);
+        setRoomId(urlCode);
+      } else {
+        setRoomId(null);
+        setPendingInviteRoomId(urlCode);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Automatically switch everyone to Results screen when auction completes
   useEffect(() => {
     if (!roomState) return;
     if (roomState.status === 'completed' && prevStatusRef.current !== 'completed') {
@@ -122,20 +201,76 @@ export default function App() {
     setMyTeamId(teamId);
     if (typeof window !== 'undefined') {
       localStorage.setItem('ipl_auction_my_team', teamId);
+      if (roomId) {
+        const entry = { roomId, teamId };
+        localStorage.setItem('ipl_auction_last_room', JSON.stringify(entry));
+        setLastPlayedRoom(entry);
+      }
     }
     claimTeam(teamId);
   };
 
+  const handleEnterRoomFromWizard = ({
+    roomId: targetRoomId,
+    userName: chosenName,
+    teamId: chosenTeamId,
+    initialSettings,
+  }: {
+    roomId: string;
+    userName: string;
+    teamId: string;
+    initialSettings?: { bidTimerSeconds: number; startingPurse: number };
+  }) => {
+    const cleanCode = targetRoomId.toUpperCase();
+    const cleanName = chosenName.trim() || `Manager-${userId.slice(-4)}`;
+
+    setUserName(cleanName);
+    setMyTeamId(chosenTeamId);
+    setInitialHostSettings(initialSettings || null);
+    setPendingInviteRoomId(null);
+    setRoomId(cleanCode);
+    setActiveTab('auction');
+
+    markRoomJoinedInSession(cleanCode);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('ipl_auction_user_name', cleanName);
+      localStorage.setItem('ipl_auction_my_team', chosenTeamId);
+      const entry = { roomId: cleanCode, teamId: chosenTeamId };
+      localStorage.setItem('ipl_auction_last_room', JSON.stringify(entry));
+      setLastPlayedRoom(entry);
+      window.history.pushState({}, '', `/room/${cleanCode}`);
+    }
+  };
+
   const handleJoinRoom = (newRoomId: string, newUserName: string, newTeamId: string | null) => {
     const cleanRoom = newRoomId.toUpperCase();
+    const chosenTeam = newTeamId || myTeamId || 'csk';
+    const cleanName = newUserName.trim() || userName || `Manager-${userId.slice(-4)}`;
+
+    setUserName(cleanName);
+    setMyTeamId(chosenTeam);
+    setInitialHostSettings(null);
+    setPendingInviteRoomId(null);
     setRoomId(cleanRoom);
-    if (newUserName) handleUpdateUserName(newUserName);
-    if (newTeamId) handleClaimTeam(newTeamId);
     setIsRoomModalOpen(false);
     setActiveTab('auction');
 
+    markRoomJoinedInSession(cleanRoom);
     if (typeof window !== 'undefined') {
+      localStorage.setItem('ipl_auction_user_name', cleanName);
+      localStorage.setItem('ipl_auction_my_team', chosenTeam);
+      const entry = { roomId: cleanRoom, teamId: chosenTeam };
+      localStorage.setItem('ipl_auction_last_room', JSON.stringify(entry));
+      setLastPlayedRoom(entry);
       window.history.pushState({}, '', `/room/${cleanRoom}`);
+    }
+  };
+
+  const handleClearInviteToHome = () => {
+    setPendingInviteRoomId(null);
+    setRoomId(null);
+    if (typeof window !== 'undefined') {
+      window.history.pushState({}, '', '/');
     }
   };
 
@@ -159,6 +294,23 @@ export default function App() {
     return roomState.pendingTrades.filter((t) => t.toTeamId === myTeam.id);
   }, [roomState, myTeam]);
 
+  // Show Home Onboarding Wizard (on /) OR Direct WhatsApp Invite Join Screen (on /room/CODE before joining)
+  if (!roomId) {
+    return (
+      <>
+        <LandingWizard
+          inviteRoomId={pendingInviteRoomId}
+          initialName={userName}
+          initialTeamId={myTeamId}
+          lastPlayedRoom={lastPlayedRoom}
+          onEnterRoom={handleEnterRoomFromWizard}
+          onClearInvite={handleClearInviteToHome}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
   const isViewportLocked =
     activeTab === 'auction' && roomState !== null && roomState.status !== 'completed';
 
@@ -168,7 +320,7 @@ export default function App() {
         isViewportLocked
           ? 'min-h-dvh lg:h-dvh lg:max-h-dvh lg:overflow-hidden'
           : 'min-h-screen'
-      } bg-[#09090b] text-white flex flex-col font-sans selection:bg-amber-400 selection:text-black`}
+      } bg-[#0a0a0c] text-white flex flex-col font-sans selection:bg-amber-400 selection:text-black`}
     >
       {/* Compact PlayAuctionGame Room Header */}
       <Header
@@ -178,7 +330,7 @@ export default function App() {
         status={roomState?.status || 'lobby'}
         connectedUsers={roomState?.connectedUsers || []}
         myTeam={myTeam}
-        userName={userName}
+        userName={userName || `Manager-${userId.slice(-4)}`}
         isHost={isHost}
         pendingTradesForMe={incomingTradesForMe.length}
         isCompleted={roomState?.status === 'completed'}
@@ -247,18 +399,25 @@ export default function App() {
       {/* Main Content */}
       {!roomState ? (
         <main className="flex-1 flex flex-col items-center justify-center p-6 space-y-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center">
-            <Gavel className="w-5 h-5 animate-pulse" />
-          </div>
-          <p className="text-sm font-semibold text-white">Joining Room {roomId}...</p>
-          <p className="text-xs text-neutral-500">Connecting to multiplayer auction room</p>
+          <div className="w-10 h-10 rounded-full border-2 border-amber-400/30 border-t-amber-400 animate-spin" />
+          <p className="text-sm font-semibold text-white">Connecting to Room {roomId}...</p>
+          <p className="text-xs text-neutral-500">
+            {connectionError || 'Loading live auction room'}
+          </p>
+          <button
+            type="button"
+            onClick={handleClearInviteToHome}
+            className="mt-2 px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-xs text-neutral-300 font-semibold transition-colors"
+          >
+            Back to Home
+          </button>
         </main>
       ) : isViewportLocked ? (
         <AuctionStage
           roomState={roomState}
           myTeam={myTeam}
           userId={userId}
-          userName={userName}
+          userName={userName || `Manager-${userId.slice(-4)}`}
           isHost={isHost}
           onUpdateUserName={handleUpdateUserName}
           onPlaceBid={placeBid}
@@ -357,11 +516,11 @@ export default function App() {
         myTeam={myTeam}
         onClaimTeam={handleClaimTeam}
         connectedUsers={roomState?.connectedUsers || []}
-        currentUserName={userName}
+        currentUserName={userName || `Manager-${userId.slice(-4)}`}
         onUpdateUserName={handleUpdateUserName}
       />
 
-      {/* Room Settings Modal (Accessible Anytime — Purse Budget, Bid Timer, Host Pause) */}
+      {/* Room Settings Modal (Host-Only Editable) */}
       {isSettingsModalOpen && roomState && (
         <div
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3"
